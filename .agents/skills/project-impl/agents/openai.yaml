@@ -1,0 +1,4 @@
+interface:
+  display_name: "分阶段实现"
+  short_description: "按计划完成指定阶段，逐项验证、审查变更并记录未解决的问题"
+  default_prompt: "用 $project-impl 完成指定阶段，验证验收条件并安排独立只读审查。"

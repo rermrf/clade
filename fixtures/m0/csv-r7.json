@@ -1,0 +1,32 @@
+{
+  "schema": "clade.replay.v1",
+  "manifest": {
+    "workspace": "demo",
+    "run": "csv-page",
+    "definition": 1,
+    "engine": 1,
+    "policy": 1,
+    "design": {"id": "DES-35", "revision": 7},
+    "generation": 4,
+    "plan": {"id": "PLAN-9", "revision": 1},
+    "repository": "tasks",
+    "pr": 12
+  },
+  "events": [
+    {
+      "at": 1, "source": "A", "id": "claim", "role": "executor", "expected_seq": 0,
+      "event": {"kind": "claim", "attempt": 1, "epoch": 11, "until": 30}
+    },
+    {
+      "at": 2, "source": "controller", "id": "amend", "role": "coordinator", "expected_seq": 1,
+      "event": {"kind": "invalidate", "generation": 5}
+    },
+    {
+      "at": 3, "source": "A", "id": "late", "role": "executor", "expected_seq": 2,
+      "event": {
+        "kind": "submit", "attempt": 1, "epoch": 11,
+        "design": {"id": "DES-35", "revision": 7}, "generation": 4, "head": "h1"
+      }
+    }
+  ]
+}

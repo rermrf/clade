@@ -1,0 +1,4 @@
+interface:
+  display_name: "设计与拆分"
+  short_description: "把需求拆成有明确依赖、可测试验收条件和回退方案的实施阶段"
+  default_prompt: "用 $project-spec 把需求拆成可独立验收的阶段，先输出设计与计划。"

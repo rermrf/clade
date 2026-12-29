@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目调研"
+  short_description: "对照项目代码和一手资料评估技术方案，给出可复查的建议"
+  default_prompt: "用 $project-research 调研这个需求，列出证据、取舍和最小验证方案。"

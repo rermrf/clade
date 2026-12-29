@@ -1,0 +1,78 @@
+Parsed test spec with 2 sessions
+
+starting permutation: a_begin b_begin a_claim b_claim a_commit b_commit verify
+step a_begin: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b_begin: BEGIN ISOLATION LEVEL READ COMMITTED;
+step a_claim: SELECT claim('A');
+claim
+-----
+    1
+(1 row)
+
+step b_claim: SELECT claim('B'); <waiting ...>
+step a_commit: COMMIT;
+step b_claim: <... completed>
+claim
+-----
+    0
+(1 row)
+
+step b_commit: COMMIT;
+step verify: SELECT * FROM result;
+workspace|seq|owner|recorded|source
+---------+---+-----+--------+------
+demo     |  1|A    |       1|A
+other    |  1|A    |       1|A
+(2 rows)
+
+
+starting permutation: b_begin a_begin b_claim a_claim b_commit a_commit verify
+step b_begin: BEGIN ISOLATION LEVEL READ COMMITTED;
+step a_begin: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b_claim: SELECT claim('B');
+claim
+-----
+    1
+(1 row)
+
+step a_claim: SELECT claim('A'); <waiting ...>
+step b_commit: COMMIT;
+step a_claim: <... completed>
+claim
+-----
+    0
+(1 row)
+
+step a_commit: COMMIT;
+step verify: SELECT * FROM result;
+workspace|seq|owner|recorded|source
+---------+---+-----+--------+------
+demo     |  1|B    |       1|B
+other    |  1|A    |       1|A
+(2 rows)
+
+
+starting permutation: a_begin b_begin a_claim b_claim a_rollback b_commit verify
+step a_begin: BEGIN ISOLATION LEVEL READ COMMITTED;
+step b_begin: BEGIN ISOLATION LEVEL READ COMMITTED;
+step a_claim: SELECT claim('A');
+claim
+-----
+    1
+(1 row)
+
+step b_claim: SELECT claim('B'); <waiting ...>
+step a_rollback: ROLLBACK;
+step b_claim: <... completed>
+claim
+-----
+    1
+(1 row)
+
+step b_commit: COMMIT;
+step verify: SELECT * FROM result;
+workspace|seq|owner|recorded|source
+---------+---+-----+--------+------
+demo     |  1|B    |       1|B
+other    |  1|A    |       1|A
+(2 rows)

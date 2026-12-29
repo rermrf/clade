@@ -1,0 +1,56 @@
+{
+  "schema": "clade.replay.v1",
+  "manifest": {
+    "workspace": "demo",
+    "run": "csv-page",
+    "definition": 1,
+    "engine": 1,
+    "policy": 1,
+    "design": {
+      "id": "DES-35",
+      "revision": 7
+    },
+    "generation": 4,
+    "plan": {
+      "id": "PLAN-9",
+      "revision": 1
+    },
+    "repository": "tasks",
+    "pr": 12
+  },
+  "seq": 2,
+  "state": {
+    "status": "stopped",
+    "reason": {
+      "invalidated": {
+        "generation": 5
+      }
+    },
+    "pending": null,
+    "observed_commit": null
+  },
+  "decisions": [
+    {
+      "source": "A",
+      "id": "claim",
+      "seq": 1,
+      "outcome": "accepted"
+    },
+    {
+      "source": "controller",
+      "id": "amend",
+      "seq": 2,
+      "outcome": "accepted"
+    },
+    {
+      "source": "A",
+      "id": "late",
+      "seq": 2,
+      "outcome": {
+        "rejected": "stale_binding"
+      }
+    }
+  ],
+  "intents": [],
+  "pending": null
+}
