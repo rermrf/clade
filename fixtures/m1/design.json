@@ -1,0 +1,14 @@
+{
+  "request_id": "design-35",
+  "command": {
+    "op": "design",
+    "id": "DES-35",
+    "idea": {"id": "IDEA-12", "revision": 1},
+    "repository": "tasks",
+    "draft": {
+      "body": "列表只加载第一页。先导出当前页，限标题与状态。",
+      "scope": "current_page",
+      "paths": ["src/tasks/**"]
+    }
+  }
+}

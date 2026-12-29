@@ -1,0 +1,13 @@
+{
+  "request_id": "amend-35",
+  "command": {
+    "op": "amend",
+    "id": "DES-35",
+    "base_rev": 1,
+    "draft": {
+      "body": "全部筛选命中记录，逐页校验权限，超时即停止；只输出标题与状态。",
+      "scope": "all_filtered",
+      "paths": ["src/tasks/**"]
+    }
+  }
+}

@@ -1,0 +1,233 @@
+use crate::{Context, Error, Result, Task, decode, model::Content, refuse, sql_number};
+use clade_engine::{
+    CommitId, Delivery, DocumentId, DocumentRef, Event, EventId, Log, Manifest, Outcome, Phase,
+    Report, RoleId, RunId, SCHEMA, SourceId,
+    fixed::{Binding, Run},
+    replay,
+};
+use serde_json::{Value, json};
+use std::num::NonZeroU64;
+
+pub(crate) fn report(run: &Run) -> Result<Report> {
+    replay(&run.log).map_err(|_| Error::CorruptData)
+}
+
+impl Context<'_, '_> {
+    pub fn start(
+        &mut self,
+        run: RunId,
+        plan: DocumentRef,
+        path: String,
+        base: CommitId,
+        pr: NonZeroU64,
+        executor: SourceId,
+    ) -> Result<Value> {
+        sql_number(pr.get())?;
+        let Content::Plan {
+            design, generation, ..
+        } = self.current(&plan)?.content
+        else {
+            return refuse("wrong_document_kind");
+        };
+        let binding = Binding {
+            design,
+            plan,
+            generation,
+        };
+        let repository = self.authorized(&binding, &path)?;
+        let manifest = Manifest {
+            workspace: self.workspace.clone(),
+            run,
+            definition: 1,
+            engine: 1,
+            policy: 1,
+            design: binding.design,
+            generation,
+            plan: binding.plan,
+            repository,
+            pr,
+        };
+        let run = Run {
+            log: Log {
+                schema: SCHEMA.into(),
+                manifest,
+                events: vec![],
+            },
+            path,
+            base,
+            executor,
+            proof: None,
+        };
+        let m = &run.log.manifest;
+        if self.tx.execute(
+            "INSERT INTO clade.runs VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING",
+            &[
+                &self.workspace.as_str(),
+                &m.run.as_str(),
+                &m.plan.id.as_str(),
+                &sql_number(m.plan.revision.0.get())?,
+                &m.design.id.as_str(),
+                &sql_number(m.design.revision.0.get())?,
+                &json!(run),
+            ],
+        )? != 1
+        {
+            return refuse("run_exists");
+        }
+        self.enqueue(Task::Execute { run: m.run.clone() })?;
+        Ok(json!({"manifest":m,"status":"ready"}))
+    }
+
+    pub fn load(&mut self, id: &RunId) -> Result<Run> {
+        let Some(row) = self.tx.query_opt(
+            "SELECT snapshot FROM clade.runs WHERE workspace=$1 AND run=$2",
+            &[&self.workspace.as_str(), &id.as_str()],
+        )?
+        else {
+            return refuse("not_found");
+        };
+        let run: Run = decode(row.get(0))?;
+        if run.id() != id || run.log.manifest.workspace != *self.workspace {
+            return Err(Error::CorruptData);
+        }
+        Ok(run)
+    }
+
+    pub fn inspect(&mut self, id: &RunId) -> Result<Value> {
+        let run = self.load(id)?;
+        let report = report(&run)?;
+        let binding = run.binding();
+        let approval = self.tx.query_one(
+            "SELECT to_jsonb(a) FROM clade.approvals a WHERE workspace=$1 AND plan=$2 AND rev=$3",
+            &[
+                &self.workspace.as_str(),
+                &binding.plan.id.as_str(),
+                &sql_number(binding.plan.revision.0.get())?,
+            ],
+        )?;
+        let current = match self.authorized(&binding, &run.path) {
+            Ok(_) => json!({"current":true}),
+            Err(Error::Refused(v)) => v,
+            Err(e) => return Err(e),
+        };
+        let verified = matches!(&report.state,Phase::Submitted{head} if run.verified(head));
+        Ok(json!({"run":run, "report":report, "binding":current,
+            "approval":approval.get::<_,Value>(0),"can_dispatch":verified && current["current"]==true}))
+    }
+
+    pub fn reconcile(&mut self, run: RunId) -> Result<Value> {
+        let snapshot = self.load(&run)?;
+        if report(&snapshot)?.pending.is_none() {
+            return refuse("not_pending");
+        }
+        self.enqueue_once(Task::Check { run })?;
+        Ok(json!({"queued":"check"}))
+    }
+
+    pub fn reclaim(&mut self, run: RunId) -> Result<Value> {
+        let snapshot = self.load(&run)?;
+        self.authorized(&snapshot.binding(), &snapshot.path)?;
+        let Phase::Leased { until, .. } = report(&snapshot)?.state else {
+            return refuse("invalid_transition");
+        };
+        if self.now()? < until {
+            return refuse("lease_busy");
+        }
+        self.enqueue_once(Task::Execute { run })?;
+        Ok(json!({"queued":"execute"}))
+    }
+
+    fn enqueue_once(&mut self, task: Task) -> Result<()> {
+        if self
+            .tx
+            .query_opt(
+                "SELECT 1 FROM clade.outbox WHERE workspace=$1 AND task=$2 AND result IS NULL",
+                &[&self.workspace.as_str(), &json!(task)],
+            )?
+            .is_none()
+        {
+            self.enqueue(task)?;
+        }
+        Ok(())
+    }
+
+    /// Design amendments change the generation; plan replacements withdraw
+    /// authority without inventing a new design generation.
+    pub fn retire(&mut self, doc: &DocumentId, generation: Option<NonZeroU64>) -> Result<()> {
+        let rows = self.tx.query(
+            "SELECT snapshot FROM clade.runs WHERE workspace=$1 AND (design=$2 OR plan=$2) ORDER BY run",
+            &[&self.workspace.as_str(), &doc.as_str()],
+        )?;
+        for row in rows {
+            let mut run: Run = decode(row.get(0))?;
+            if !matches!(
+                report(&run)?.state,
+                Phase::Succeeded { .. } | Phase::Stopped { .. }
+            ) {
+                self.record(
+                    &mut run,
+                    RoleId::Coordinator,
+                    generation.map_or(Event::Cancel {}, |generation| Event::Invalidate {
+                        generation,
+                    }),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn save(&mut self, run: &Run) -> Result<()> {
+        if self.tx.execute(
+            "UPDATE clade.runs SET snapshot=$3 WHERE workspace=$1 AND run=$2",
+            &[&self.workspace.as_str(), &run.id().as_str(), &json!(run)],
+        )? != 1
+        {
+            return Err(Error::CorruptData);
+        }
+        Ok(())
+    }
+
+    pub fn now(&mut self) -> Result<u64> {
+        let row = self.tx.query_one(
+            "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
+            &[],
+        )?;
+        u64::try_from(row.get::<_, i64>(0)).map_err(|_| Error::CorruptData)
+    }
+
+    pub fn record(&mut self, run: &mut Run, role: RoleId, event: Event) -> Result<Report> {
+        let source = match role {
+            RoleId::Executor => run.executor.as_str(),
+            RoleId::Provider => "simulated-provider",
+            RoleId::Coordinator => "controller",
+        };
+        let expected_seq = report(run)?.seq;
+        let id: EventId = self
+            .request
+            .to_owned()
+            .try_into()
+            .map_err(|_| Error::CorruptData)?;
+        let at = self.now()?;
+        let delivery = Delivery {
+            at,
+            source: source
+                .to_owned()
+                .try_into()
+                .map_err(|_| Error::CorruptData)?,
+            id,
+            role,
+            expected_seq,
+            event,
+        };
+        run.log.events.push(delivery);
+        let next = report(run)?;
+        match next.decisions.last().map(|d| d.outcome) {
+            Some(Outcome::Accepted) => {
+                self.save(run)?;
+                Ok(next)
+            }
+            Some(Outcome::Rejected(reason)) => Err(Error::Refused(json!({"error":reason}))),
+            _ => Err(Error::CorruptData),
+        }
+    }
+}

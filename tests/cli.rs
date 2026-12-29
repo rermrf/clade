@@ -41,6 +41,35 @@ fn no_args_preserves_package_banner() {
 }
 
 #[test]
+fn online_arguments_are_strict_and_test_approval_is_not_a_cli_command() {
+    expect_error(&["approve", "DES-35"], "usage");
+    for (profile, code) in [
+        ("test", "invalid_configuration"),
+        ("production", "invalid_configuration"),
+        (
+            "simulation",
+            if cfg!(feature = "simulation") {
+                "invalid_configuration"
+            } else {
+                "simulation_disabled"
+            },
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_clade"))
+            .env("CLADE_PROFILE", profile)
+            .env_remove("CLADE_WORKSPACE")
+            .args(["work", "w1"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"clade.m1.v1","error":code})
+        );
+    }
+}
+
+#[test]
 fn both_csv_histories_match_frozen_reports_and_repeat_byte_for_byte() {
     for (input, golden) in [
         (PAGE, include_str!("../fixtures/m0/csv-r7.expected.json")),

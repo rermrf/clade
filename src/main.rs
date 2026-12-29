@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod online;
+
 use clade_engine::{Log, LogError, SCHEMA, replay};
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
@@ -90,6 +92,12 @@ fn run(args: &[OsString]) -> Result<String, Error> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|s| matches!(s.to_str(), Some("migrate" | "apply" | "query" | "work")))
+    {
+        return online::run(&args);
+    }
     match run(&args) {
         Ok(output) => match writeln!(io::stdout().lock(), "{output}") {
             Ok(()) => ExitCode::SUCCESS,

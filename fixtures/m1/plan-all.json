@@ -1,0 +1,10 @@
+{
+  "request_id": "plan-all",
+  "command": {
+    "op": "plan",
+    "id": "PLAN-9",
+    "base_rev": 1,
+    "design": {"id": "DES-35", "revision": 2},
+    "body": "复用工作区，按新设计重新验证 A1 全部筛选结果和 A2 排除私人字段。"
+  }
+}

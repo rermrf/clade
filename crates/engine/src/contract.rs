@@ -11,6 +11,12 @@ macro_rules! text_id {
         #[serde(try_from = "String")]
         pub struct $name(String);
 
+        impl $name {
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
         impl TryFrom<String> for $name {
             type Error = &'static str;
 

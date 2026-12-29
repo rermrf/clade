@@ -1,0 +1,8 @@
+{
+  "request_id": "run-page",
+  "command": {
+    "op": "start", "run": "csv-page",
+    "plan": {"id": "PLAN-9", "revision": 1},
+    "path": "src/tasks/export.rs", "pr": 12, "base": "b1", "executor": "A"
+  }
+}

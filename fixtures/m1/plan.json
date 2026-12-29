@@ -1,0 +1,10 @@
+{
+  "request_id": "plan-9",
+  "command": {
+    "op": "plan",
+    "id": "PLAN-9",
+    "base_rev": 0,
+    "design": {"id": "DES-35", "revision": 1},
+    "body": "先实现导出，再检查 A1 当前页范围、A2 无私人字段。"
+  }
+}

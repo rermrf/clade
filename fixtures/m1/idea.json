@@ -1,0 +1,11 @@
+{
+  "request_id": "idea-12",
+  "command": {
+    "op": "idea",
+    "id": "IDEA-12",
+    "body": "导出筛选后的任务为 CSV，排除私人备注。",
+    "origin": "user-feedback-12",
+    "distinct_from": [],
+    "reason": "新需求：按筛选结果导出，不是列表截图。"
+  }
+}

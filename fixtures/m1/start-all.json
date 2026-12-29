@@ -1,0 +1,8 @@
+{
+  "request_id": "run-all",
+  "command": {
+    "op": "start", "run": "csv-all",
+    "plan": {"id": "PLAN-9", "revision": 2},
+    "path": "src/tasks/export.rs", "pr": 12, "base": "b2", "executor": "B"
+  }
+}
