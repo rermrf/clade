@@ -25,6 +25,9 @@ pub enum Request {
     Detail {
         plan: DocumentId,
     },
+    Release {
+        request: crate::delivery::Vote,
+    },
     Decide {
         request: Decision,
     },
@@ -40,6 +43,7 @@ enum Purpose {
     Registration,
     Login,
     Decision(Decision),
+    Release(crate::delivery::Vote),
 }
 
 pub struct Response {
@@ -223,7 +227,11 @@ impl Browser<'_, '_, '_> {
         let (person, purpose) = match input {
             Request::List { after } => {
                 let who = self.member()?;
-                let mut page = self.ctx.list_cards(who.role, after)?;
+                let mut page = if who.role == Role::Release {
+                    self.ctx.releases(after)?
+                } else {
+                    self.ctx.list_cards(who.role, after)?
+                };
                 page["workspace"] = json!(ws);
                 page["account"] = json!(who.name);
                 page["role"] = json!(who.role);
@@ -231,6 +239,9 @@ impl Browser<'_, '_, '_> {
             }
             Request::Detail { plan } => {
                 let who = self.member()?;
+                if who.role == Role::Release {
+                    return Err(Error::Unauthorized);
+                }
                 return Ok(response(self.ctx.details(&plan, who.role)?));
             }
             Request::Register {
@@ -243,6 +254,11 @@ impl Browser<'_, '_, '_> {
                 (person, Purpose::Registration)
             }
             Request::Login { account } => (self.person(account.as_str())?, Purpose::Login),
+            Request::Release { request } => {
+                let person = self.member()?;
+                self.ctx.release_vote(&request, person.role, None)?;
+                (person, Purpose::Release(request))
+            }
             Request::Decide { request } => {
                 let person = self.member()?;
                 self.ctx
@@ -283,7 +299,7 @@ impl Browser<'_, '_, '_> {
             (json!(public), json!(state))
         };
         // Login and enrolment each get a new pre-authentication cookie.
-        let cookie = (!matches!(purpose, Purpose::Decision(_))).then(secret);
+        let cookie = matches!(purpose, Purpose::Registration | Purpose::Login).then(secret);
         let browser = cookie
             .as_ref()
             .map(|s| hash(s.as_bytes()))
@@ -311,6 +327,7 @@ impl Browser<'_, '_, '_> {
             Purpose::Registration => "register",
             Purpose::Login => "login",
             Purpose::Decision(_) => "review",
+            Purpose::Release(_) => "release",
         };
         self.ctx.tx.batch_execute("SAVEPOINT verify")?;
         let attempt = if !row.get::<_, bool>(4) || has_holds(self.ctx.tx, ws)? {
@@ -392,6 +409,17 @@ impl Browser<'_, '_, '_> {
             key
         };
         if self.ctx.tx.execute("UPDATE clade.people SET passkey=$3,counter_version=counter_version+1 WHERE workspace=$1 AND account=$2 AND NOT revoked AND counter_version=$4",&[&ws,&account,&json!(key),&version])?!=1{return Err(Error::Unauthorized);}
+        if let Purpose::Release(request) = purpose {
+            let current = self.member()?;
+            if current.handle != who.handle {
+                return Err(Error::Unauthorized);
+            }
+            return Ok(response(self.ctx.release_vote(
+                &request,
+                current.role,
+                Some((&current.handle, id)),
+            )?));
+        }
         if let Purpose::Decision(request) = purpose {
             let current = self.member()?;
             if current.handle != who.handle {

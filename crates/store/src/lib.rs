@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod approvals;
+pub mod delivery;
 mod devices;
 mod documents;
 pub mod identity;
@@ -109,7 +110,7 @@ fn check_installation(tx: &mut Transaction<'_>, simulation: bool, migrating: boo
         &[],
     )?;
     let storage = row.get::<_, i32>(0);
-    if !(storage == 4 || (migrating && matches!(storage, 1..=3)))
+    if !(storage == 5 || (migrating && matches!(storage, 1..=4)))
         || row.get::<_, bool>(1) != simulation
     {
         return Err(Error::ProfileMismatch);
@@ -208,10 +209,13 @@ impl Store {
         if storage < 4 {
             tx.batch_execute(include_str!("../migrations/004.sql"))?;
         }
+        if storage < 5 {
+            tx.batch_execute(include_str!("../migrations/005.sql"))?;
+        }
         check_installation(&mut tx, self.simulation, false)?;
         tx.commit()?;
         Ok(
-            json!({"version":1, "knowledge_version":2, "storage_version":4, "simulation":self.simulation, "workspace":ws}),
+            json!({"version":1, "knowledge_version":2, "storage_version":5, "simulation":self.simulation, "workspace":ws}),
         )
     }
 
@@ -241,6 +245,8 @@ impl Store {
             Query::Audit { .. }
                 | Query::Inspect { .. }
                 | Query::Review { .. }
+                | Query::Pending { .. }
+                | Query::Delivery { .. }
                 | Query::Execution { .. }
                 | Query::Devices { .. }
         ) && has_holds(ctx.tx, ws)?
@@ -248,6 +254,8 @@ impl Store {
             return Err(Error::Unauthorized);
         }
         let result = match query {
+            Query::Pending { after } => ctx.pending_list(after)?,
+            Query::Delivery { run } => ctx.delivery_status(&run)?,
             Query::Execution { run } => ctx.execution_status(&run)?,
             Query::Devices { after } => ctx.devices(after)?,
             Query::Review { plan } => ctx.review_status(&plan)?,
@@ -259,7 +267,14 @@ impl Store {
             Query::Search { .. } => return Err(Error::CorruptData),
             Query::Ideas { term } => ctx.ideas(&term)?,
             Query::Show { document } => ctx.show(&document)?,
-            Query::Context { repository, path } => json!({"rules":ctx.rules(&repository,&path)?}),
+            Query::Context { repository, path } => {
+                let mut result = json!({"rules":ctx.rules(&repository,&path)?});
+                let items = ctx.appendices(&repository, &path)?;
+                if !items.is_empty() {
+                    result["as_built"] = json!(items);
+                }
+                result
+            }
             Query::Inspect { run } => ctx.inspect(&run)?,
             Query::Audit { after } => {
                 let rows = tx.query("SELECT to_jsonb(a) FROM clade.audit a WHERE workspace=$1 AND seq>$2 ORDER BY seq LIMIT 50", &[&ws, &sql_number(after)?])?;

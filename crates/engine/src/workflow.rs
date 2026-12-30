@@ -12,6 +12,7 @@ pub enum Role {
     Simplicity,
     Source,
     Approver,
+    Release,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,7 +184,9 @@ impl Graph {
         let dest = match (self.step(old)?, &event.decision) {
             // The application admits this event only after the database deadline.
             (Step::Debate { disputed, .. }, Action::Escalate {}) if approver => disputed,
-            (Step::Debate { clean, disputed }, Action::Report { findings }) if !approver => {
+            (Step::Debate { clean, disputed }, Action::Report { findings })
+                if !approver && event.role != Role::Release =>
+            {
                 if next.slots.insert(event.role, event.actor.clone()).is_some() {
                     return Err("already_reviewed");
                 }

@@ -1,6 +1,19 @@
 # Clade
 
-Clade 是一个 Rust 2024 workspace。当前实现 [RFC](docs/Clade-Rust-RFC.md) 的 **M4 执行网络**，在 M3 人工审批后支持设备认领、隔离 Git 工作树和容器执行。保留 M2 知识库、M1 模拟合并和 M0 离线重放。阶段记录见[实施计划](docs/changes/clade/plan.md)。
+Clade 是一个 Rust 2024 workspace。当前实现 [RFC](docs/Clade-Rust-RFC.md) 的 **M5 可信交付**。M4 设备只提交候选；受控服务核对 PR、评审与 CI，合并后验证制品，生产提升和回退都要另行登录浏览器签署。阶段记录见[实施计划](docs/changes/clade/plan.md)。
+
+## M5：可信交付
+
+在有本机 Linux amd64 Docker、Chrome、Node.js 和 Rust 工具链的 Windows 上运行：
+
+```powershell
+npm.cmd ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
+powershell -NoProfile -File tests\postgres\check.ps1 -M5
+```
+
+脚本用独立 PostgreSQL、容器内的合成 Git 仓库和 GitHub REST 测试端实演超时核对、预演拦截、冒烟失败、生产审批和回退。测试只切换临时容器内的文件，不需要云账号或真实发布权限。`delivery-lab` 不是线上配置。详见 [M5 接口、证据和恢复](fixtures/m5/README.md)。
+
+**升级**：以下各节中的存储版本号指当时的里程碑。当前 `clade migrate` 将专用库原子升级到 **5**，保留旧安装类型和离线日志。先停写、备份，升级后不能混用旧客户端；不要把预览库当作开发库升级。
 
 ## M4：执行网络
 
@@ -111,13 +124,13 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features --locked
 ```
 
-`cargo test` 覆盖纯引擎、假提供方与真实 CLI 进程。**外部套件另行运行**：开启所有特性时显示为 `ignored` 的数据库及执行器用例由 `-M1`、`-M2`、`-M3` 和 `-M4` 分别执行。M0 的两会话交错试验使用容器内的 `isolationtester`：
+`cargo test` 覆盖纯引擎、假提供方与真实 CLI 进程。**外部套件另行运行**：开启所有特性时显示为 `ignored` 的数据库及执行器用例由 `-M1`、`-M2`、`-M3`、`-M4` 和 `-M5` 分别执行。M0 的两会话交错试验使用容器内的 `isolationtester`：
 
 ```powershell
 powershell -NoProfile -File tests\postgres\check.ps1
 ```
 
-[脚本](tests/postgres/check.ps1) 为每次测试分配独立 Compose 项目、随机密码和回环端口，不复用开发库。M0 逐行核对[交错试验](tests/postgres/advance.spec)的[预期轨迹](tests/postgres/advance.out)，出现 `PASS` 且进程返回 0 才算通过。各套测试结束时均移除本次的容器、网络和临时卷。升级镜像时请复验五套测试，特别是 `isolationtester` 路径。
+[脚本](tests/postgres/check.ps1) 为每次测试分配独立 Compose 项目、随机密码和回环端口，不复用开发库。M0 逐行核对[交错试验](tests/postgres/advance.spec)的[预期轨迹](tests/postgres/advance.out)，出现 `PASS` 且进程返回 0 才算通过。各套测试结束时均移除本次的容器、网络和临时卷。升级镜像时请复验六套测试，特别是 `isolationtester` 路径。
 
 ## 项目协作
 

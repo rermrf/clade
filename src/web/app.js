@@ -1,8 +1,12 @@
 'use strict';
 const $ = id => document.getElementById(id);
-const roles = { safety: '安全与并发', simplicity: '简化设计', source: '源码核对', approver: '审批人' };
+const roles = { release:'生产审批人', safety: '安全与并发', simplicity: '简化设计', source: '源码核对', approver: '审批人' };
 const labels = { debate: '独立评审', manual: '待人工裁定', human: '待批准', approved: '已批准', rejected: '已拒绝', stale: '已失效' };
 const errors = {
+  environment_pending:'生产环境有待核对的部署，请核对后刷新。',
+  approval_expired:'发布审批已过期，请重新申请。', deployment_changed:'当前部署已变化，请重新核对。',
+  target_mismatch:'审批对象不一致，请刷新后核对。', already_decided:'其他审批人已处理此请求。',
+  stage_changed:'预发布制品已更换，请重新核对。',
   round_deadline:'评审轮次已超时，请刷新查看。',
   too_many_matches:'匹配超过 100 处，请扩展原文引证。',
   select_position:'请指定引文对应的原文位置。',
@@ -106,6 +110,7 @@ async function list(after) {
   $('identity').textContent = `${user.account} · ${roles[user.role]}`;
   $('access').hidden = $('back').hidden = true;
   $('logout').hidden = $('board').hidden = false;
+  if (user.role==='release') return releaseList(after);
   $('heading').textContent = '评审队列';
   $('content').replaceChildren();
   if (!user.cards.length) $('content').append(el('p', '暂无评审卡', 'empty'));
@@ -119,6 +124,45 @@ async function list(after) {
     const last=user.cards.at(-1).plan;
     $('content').append(button('下一页','git-branch',()=>perform(()=>list(last))));
   }
+  window.scrollTo(0,0);
+}
+function releaseList(after) {
+  $('heading').textContent='生产审批';
+  const root=$('content');
+  root.replaceChildren();
+  if (!user.cards.length) root.append(el('p','暂无待审批的发布','empty'));
+  for (const {bundle:b,digest,current} of user.cards) {
+    const {operation:op,evidence:e,contract:c}=b;
+    const action=b.action==='rollback'?'回退':'提升';
+    const panel=el('article');
+    panel.append(el('h2',action+' · '+b.run),el('p',current?'将切换生产环境的运行制品。请核对当前部署与目标摘要。':'此申请已失效。', 'danger'));
+    const details=el('dl',undefined,'summary');
+    const binding=e.manifest;
+    for (const [name,value] of [['环境',op.environment],['仓库与 PR',c.full_name+' #'+c.number],['受影响路径',c.path],
+      ['设计与计划',binding.design.id+' @'+binding.design.revision+' · '+binding.plan.id+' @'+binding.plan.revision],
+      ['基线',c.base],['评审提交',c.head],['合并提交',op.commit],['制品 SHA-256',op.artifact],
+      ['当前部署',op.previous||'首次部署'],['当前提交',b.comparison.current?.commit||'无'],
+      ['当前制品 SHA-256',b.comparison.current?.artifact||'无'],['差异核对',b.comparison.diff],
+      ['操作风险',b.comparison.risk],['设计风险',b.comparison.design_risk],['发布意图',b.id],['有效期',new Date(op.expires_ms).toLocaleString('zh-CN')],
+      ['实施结果',(c.scope==='current_page'?'当前页':'全部命中')+' · 仅标题和状态'],
+      ['预演',e.preview.changes.join('、')||'无变更'],['预发布验收',e.acceptance.suite+' · 冒烟、A1 和 A2 通过'],
+      ['日志',e.preview.log+' · '+e.acceptance.log],['证据 SHA-256',op.evidence],['审批包 SHA-256',digest]]) {
+      const cell=el('div');cell.append(el('dt',name),el('dd',value,name==='受影响路径'?'path':''));details.append(cell);
+    }
+    panel.append(details);
+    if (current) {
+      const decide=approve=>perform(async()=>{
+        await verify({op:'release',request:{intent:b.id,digest,approve}});
+        await list();
+      },'正在核验发布决定…');
+      const actions=el('div',undefined,'actions');
+      actions.append(button('拒绝','x',()=>decide(false),'danger'),button('批准'+action,'shield-check',()=>decide(true),'primary'));
+      panel.append(actions);
+    }
+    root.append(panel);
+  }
+  if (after) root.append(button('首页','arrow-left',()=>perform(list)));
+  if (user.more) root.append(button('下一页','git-branch',()=>perform(()=>list(user.cards.at(-1).bundle.id))));
   window.scrollTo(0,0);
 }
 function compare(key, title, data, rev) {

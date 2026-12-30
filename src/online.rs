@@ -39,6 +39,7 @@ fn input<T: DeserializeOwned + Serialize>(path: &OsStr) -> Result<T, Error> {
 
 fn execute(args: &[OsString]) -> Result<Value, Error> {
     match args {
+        [op, path] if op == "deliver" => Store::connect()?.deliver(input(path)?),
         [op, id, path] if op == "device-add" => {
             let device = id
                 .to_str()

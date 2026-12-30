@@ -1,9 +1,9 @@
 # All suites run in a disposable Compose project, never in the dev database.
 [CmdletBinding()]
-param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4,
+param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
     [switch]$Handoff, [switch]$PeerDocker,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')][string]$Peer)
-if (@($M1,$M2,$M3,$M4 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
+if (@($M1,$M2,$M3,$M4,$M5 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
 if ($Handoff -and !$M4) { throw 'Handoff requires -M4' }
 if ($PeerDocker -and (!$Handoff -or $PSBoundParameters.ContainsKey('Peer'))) { throw 'PeerDocker requires -M4 -Handoff without -Peer' }
 if ($PSBoundParameters.ContainsKey('Peer') -and (!$Handoff -or !$Peer)) { throw 'Peer requires -M4 -Handoff and a trusted SSH alias' }
@@ -28,10 +28,17 @@ $settings = @{
     CLADE_PG_PASSWORD = $password
     CLADE_PG_PORT = $port
 }
-if ($M1 -or $M2 -or $M3 -or $M4) {
+if ($M1 -or $M2 -or $M3 -or $M4 -or $M5) {
     $settings.CLADE_M1_TEST_PORT = $port
     $settings.CLADE_M1_TEST_PASSWORD = $password
     $settings.CLADE_M1_TEST_DATA = "/var/lib/postgresql/data/$name"
+}
+if ($M5) {
+    $compose += @('-f','fixtures/m5/compose.yaml')
+    foreach ($purpose in 'GITHUB','GATEWAY','CONTROL','HOOK') {
+        $settings["CLADE_LAB_$purpose"] = [guid]::NewGuid().ToString('N')
+    }
+    $settings.CLADE_LAB_PORT = ''
 }
 if ($M4) {
     $compose += @('--profile','execution-test')
@@ -48,6 +55,7 @@ if ($M2) {
 }
 $previous = @{}
 $builtPeer = $false
+$builtDelivery = $false
 function Build-PeerBinary([string[]]$CargoArgs) {
     $artifacts = @(cargo @CargoArgs --locked --target-dir target/m1-integration --target x86_64-unknown-linux-musl -p clade-runner --message-format json-render-diagnostics |
         ForEach-Object {
@@ -65,6 +73,12 @@ try {
         [Environment]::SetEnvironmentVariable($key, $settings[$key])
     }
     $services = @('postgres')
+    if ($M5) {
+        docker --context $context build --load -t "clade-m5:$name" ./fixtures/m5
+        if ($LASTEXITCODE) { throw 'Delivery lab build failed' }
+        $builtDelivery = $true
+        $services += 'delivery'
+    }
     if ($PeerDocker) {
         # Only the opt-in overlay runs a privileged daemon. It has a private
         # cgroup namespace, no network, and only a disposable data volume.
@@ -88,7 +102,7 @@ try {
         $services += 'lance'
     }
     docker @compose up --no-build --wait --wait-timeout 60 @services
-    if ($LASTEXITCODE) { throw 'PostgreSQL container failed to start' }
+    if ($LASTEXITCODE) { throw 'Compose services failed to start' }
 
     if ($M4) {
         if ($PeerDocker) {
@@ -118,6 +132,14 @@ try {
         return
     }
 
+    if ($M5) {
+        $address = docker @compose port delivery 8080
+        if ($LASTEXITCODE -or $address -notmatch '^127\.0\.0\.1:(\d+)$') { throw 'Missing delivery lab port' }
+        $env:CLADE_LAB_PORT = $Matches[1]
+        cargo test --locked --features delivery-lab --target-dir target/m1-integration --test postgres_m5 -- --ignored --nocapture --test-threads=1
+        if ($LASTEXITCODE) { throw 'M5 integration failed' }
+        return
+    }
     if ($M3) {
         cargo test --locked --target-dir target/m1-integration --test postgres_m3 -- --ignored --nocapture --test-threads=1
         if ($LASTEXITCODE) { throw 'M3 integration failed' }
@@ -159,6 +181,12 @@ try {
             docker @compose down --volumes --timeout 10
             if ($LASTEXITCODE) { throw "Compose exit $LASTEXITCODE" }
         } catch { $cleanupFailures += "project ${name}: $_" }
+        if ($builtDelivery) {
+            try {
+                docker --host $endpoint image rm "clade-m5:$name"
+                if ($LASTEXITCODE) { throw "Docker exit $LASTEXITCODE" }
+            } catch { $cleanupFailures += "delivery image: $_" }
+        }
         if ($builtPeer) {
             try {
                 docker --host $endpoint image rm "clade-m4-peer:$name"

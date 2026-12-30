@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod contract;
+pub mod delivery;
 pub mod device;
 pub mod fixed;
 mod replay;

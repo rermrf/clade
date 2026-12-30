@@ -159,7 +159,7 @@ struct Active {
 }
 
 impl Context<'_, '_> {
-    fn authority(&mut self, run: &Run) -> Result<()> {
+    pub(crate) fn authority(&mut self, run: &Run) -> Result<()> {
         self.check_run_card(run.id(), &run.log.manifest.plan.id)?;
         if self.authorized(&run.binding(), &run.path)? != run.log.manifest.repository {
             return refuse("stale_binding");

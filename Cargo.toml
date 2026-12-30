@@ -15,6 +15,7 @@ edition = "2024"
 
 [features]
 simulation = ["clade-store/simulation"]
+delivery-lab = ["clade-store/delivery-lab"]
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }

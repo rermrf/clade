@@ -27,7 +27,7 @@ fn fail(code: &str) -> Response {
 async fn guard(State(site): State<Site>, req: axum::extract::Request, next: Next) -> Response {
     let allowed = {
         let valid = |key| req.headers().get(key).and_then(|v| v.to_str().ok());
-        if req.uri().path() == "/device" {
+        if matches!(req.uri().path(), "/device" | "/github") {
             req.method() == "POST"
                 && !req.headers().contains_key(header::ORIGIN)
                 && !req.headers().contains_key(header::COOKIE)
@@ -53,6 +53,37 @@ async fn guard(State(site): State<Site>, req: axum::extract::Request, next: Next
         HeaderValue::from_static("nosniff"),
     );
     reply
+}
+
+async fn github(State(site): State<Site>, headers: HeaderMap, body: Bytes) -> Response {
+    let field = |name: &str| {
+        let mut values = headers.get_all(name).iter();
+        let value = values.next()?.to_str().ok()?.to_owned();
+        values.next().is_none().then_some(value)
+    };
+    let (Some(id), Some(signature), Some(event)) = (
+        field("x-github-delivery"),
+        field("x-hub-signature-256"),
+        field("x-github-event"),
+    ) else {
+        return fail("invalid_delivery");
+    };
+    if event != "pull_request" {
+        return fail("unsupported_event");
+    }
+    let Ok(permit) = site.permits.try_acquire_owned() else {
+        return fail("busy");
+    };
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Store::connect()?.github(&id, &signature, &body)
+    })
+    .await
+    {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(e.response())).into_response(),
+        Err(_) => fail("internal_error"),
+    }
 }
 
 async fn device(State(site): State<Site>, headers: HeaderMap, body: Bytes) -> Response {
@@ -144,6 +175,16 @@ pub fn serve() -> Result<Value, Error> {
         .map_err(|_| Error::Configuration)?;
     let mut store = Store::connect()?;
     store.check_browser()?;
+    // The browser process never needs outbound credentials. Expose only
+    // a startup warning; the authorised worker reconciles by stable ID.
+    let notice = match store.query(clade_store::Query::Pending { after: None }) {
+        Ok(list) if list["items"][0].is_object() => {
+            Some("Pending delivery: query pending; use deliver check only")
+        }
+        Ok(_) => None,
+        Err(Error::Unauthorized) => Some("Delivery scan unavailable: access restricted"),
+        Err(e) => return Err(e),
+    };
     drop(store);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -199,11 +240,15 @@ pub fn serve() -> Result<Value, Error> {
                 }),
             )
             .route("/api", post(api))
+            .route("/github", post(github))
             .route("/device", post(device))
             .layer(DefaultBodyLimit::max(131072))
             .layer(middleware::from_fn_with_state(site.clone(), guard))
             .with_state(site.clone());
         eprintln!("Clade {}", site.origin);
+        if let Some(message) = notice {
+            eprintln!("{message}");
+        }
         axum::serve(listener, app)
             .with_graceful_shutdown(async {
                 let _ = tokio::signal::ctrl_c().await;

@@ -176,6 +176,9 @@ impl Context<'_, '_> {
 
     pub fn reconcile(&mut self, run: RunId) -> Result<Value> {
         let snapshot = self.load(&run)?;
+        if snapshot.log.schema == clade_engine::NETWORK_SCHEMA {
+            return refuse("use_delivery_check");
+        }
         if report(&snapshot)?.pending.is_none() {
             return refuse("not_pending");
         }
@@ -261,6 +264,7 @@ impl Context<'_, '_> {
     pub fn record(&mut self, run: &mut Run, role: RoleId, event: Event) -> Result<Report> {
         let source = match role {
             RoleId::Executor => run.executor.as_str(),
+            RoleId::Provider if run.log.schema == clade_engine::NETWORK_SCHEMA => "github",
             RoleId::Provider => "simulated-provider",
             RoleId::Coordinator => "controller",
         };

@@ -180,6 +180,11 @@ impl Context<'_, '_> {
     pub fn mutate(&mut self, command: Mutation) -> Result<Value> {
         let amend = matches!(command, Mutation::Amend { .. });
         let document = match command {
+            Mutation::RequestRelease {
+                run,
+                action,
+                ttl_seconds,
+            } => return self.request_release(run, action, ttl_seconds),
             Mutation::Schedule {
                 run,
                 capability,

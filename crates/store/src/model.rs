@@ -14,6 +14,11 @@ pub struct Request {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mutation {
+    RequestRelease {
+        run: RunId,
+        action: clade_engine::delivery::Action,
+        ttl_seconds: u32,
+    },
     Schedule {
         run: RunId,
         capability: clade_engine::device::Capability,
@@ -135,6 +140,13 @@ pub struct Draft {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    Pending {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<EventId>,
+    },
+    Delivery {
+        run: RunId,
+    },
     Devices {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<SourceId>,

@@ -40,7 +40,7 @@ async function enroll(browser,url,account,role) {
   await p.getByLabel('一次性邀请').press('Enter');
   await settled(p);
   assert.equal(await p.locator('#notice').textContent(),'');
-  await wait(p,'评审队列');
+  await wait(p,role==='release'?'生产审批':'评审队列');
   assert.equal((await post(p,{op:'register',account,invitation})).error,'unauthorized');
   return p;
 }
@@ -87,8 +87,8 @@ async function layout(p,name) {
 }
 
 async function main() {
-  assert.equal(run(['migrate']).storage_version,4);
-  assert.equal(run(['migrate']).storage_version,4);
+  assert.equal(run(['migrate']).storage_version,5);
+  assert.equal(run(['migrate']).storage_version,5);
   run(['approve','PLAN-9'],undefined,'usage');
   const service=spawn(cli,['serve'],{stdio:['ignore','ignore','pipe'],windowsHide:true});
   let browser;
@@ -269,4 +269,4 @@ async function main() {
   }
 }
 if(require.main===module) main().catch(e=>{console.error(e);process.exitCode=1;});
-module.exports={enroll,authorize,post,run,fixture,write,publish,source};
+module.exports={layout,settled,click,wait,enroll,authorize,post,run,fixture,write,publish,source};
