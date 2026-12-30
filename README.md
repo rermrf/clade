@@ -13,6 +13,8 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M4
 
 脚本自动构建执行镜像，启动独立 PostgreSQL 和内部 Responses 测试端，通过真实 Chrome 审批后验证两个隔离的 Linux 客户端、Codex App Server 和 Prettier。无需个人 Codex 凭据。首次构建需要下载公开依赖。详见 [M4 设备、权限、恢复与验收](fixtures/m4/README.md)。
 
+追加 `-Handoff` 可让两个本机 `clade-agentd` 进程用独立 Git 副本争抢任务并等待租约自然到期。M4 双引擎验收使用 `-M4 -Handoff -PeerDocker`：需要 Rust 的 `x86_64-unknown-linux-musl` 目标，会显式启动**临时特权 DinD 容器**，只在受信测试机运行。普通 `-M4` 不会开启该特权服务。可选的物理主机模式使用独立参数 `-Peer`，详见[双机验收指南](fixtures/m4/README.md#handoff)。
+
 原 M3 及更早的数据库先停写、备份，再用新的 `clade migrate` 升级到存储版本 4。原来只使用示例短提交名的 M3 卡可查阅，但不能用于真实工作树调度。M4 不做 CI、合并或发布。
 
 ## M3：浏览器审批

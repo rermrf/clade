@@ -184,9 +184,7 @@ fn device_host(port: u16, token: &str, request: &Request, barrier: &Barrier) -> 
     )
 }
 
-#[test]
-#[ignore = "Docker Compose and Chrome required: check.ps1 -M4"]
-fn device_network() {
+fn isolated_database() -> postgres::Client {
     let mut db = postgres::Client::configure()
         .host("127.0.0.1")
         .port(setting("PORT").parse().unwrap())
@@ -199,6 +197,33 @@ fn device_network() {
     assert_eq!(data, setting("DATA"));
     assert!(data.starts_with("/var/lib/postgresql/data/clade-pg-"));
     assert_eq!(cli(&["migrate"], Value::Null)["storage_version"], 4);
+    db
+}
+
+fn start_service(workspace: &str) -> (Server, String) {
+    let mut server = Server(
+        isolated(env!("CARGO_BIN_EXE_clade"))
+            .arg("serve")
+            .env("CLADE_WORKSPACE", workspace)
+            .env("CLADE_WEB_PORT", "0")
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut ready = String::new();
+    BufReader::new(server.0.stderr.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    (
+        server,
+        ready.trim().strip_prefix("Clade ").unwrap().to_string(),
+    )
+}
+
+#[test]
+#[ignore = "Docker Compose and Chrome required: check.ps1 -M4"]
+fn device_network() {
+    let mut db = isolated_database();
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("fixture repo");
     let root = tmp.path().join("trees");
@@ -214,19 +239,7 @@ fn device_network() {
     };
     let base = revision("{}");
     let head = revision("{\"n\":1}");
-    let mut server = Server(
-        isolated(env!("CARGO_BIN_EXE_clade"))
-            .arg("serve")
-            .env("CLADE_WEB_PORT", "0")
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut ready = String::new();
-    BufReader::new(server.0.stderr.take().unwrap())
-        .read_line(&mut ready)
-        .unwrap();
-    let url = ready.trim().strip_prefix("Clade ").unwrap();
+    let (_server, url) = start_service("network");
     let port = url
         .strip_prefix("http://localhost:")
         .unwrap()
@@ -234,7 +247,7 @@ fn device_network() {
         .unwrap();
     let seed = isolated("node")
         .env("CLADE_EXEC", env!("CARGO_BIN_EXE_clade"))
-        .args(["tests/browser/network.cjs", url, &base, &head])
+        .args(["tests/browser/network.cjs", &url, &base, &head])
         .status()
         .unwrap();
     assert!(seed.success());
@@ -465,4 +478,122 @@ fn device_network() {
     println!(
         "PASS: pause, resume, takeover, attempt and time budgets, cancellation, device revocation"
     );
+    if env::var("CLADE_M4_HANDOFF").as_deref() == Ok("yes") {
+        // Use another workspace. No previous grant or simulated clock mutation
+        // may influence the real-time race.
+        let mut harness = isolated("node");
+        harness.env("CLADE_WORKSPACE", "handoff");
+        let mut mode = String::new();
+        std::io::stdin()
+            .lock()
+            .take(80)
+            .read_line(&mut mode)
+            .unwrap();
+        let mode = mode.trim_end_matches(['\r', '\n']);
+        let selection = if mode == "local" {
+            vec!["--local"]
+        } else if let Some(id) = mode.strip_prefix("docker:") {
+            vec!["--docker-peer", id]
+        } else {
+            vec![
+                "--peer",
+                mode.strip_prefix("peer:")
+                    .expect("missing handoff selection"),
+            ]
+        };
+        let mut migration = isolated(env!("CARGO_BIN_EXE_clade"));
+        assert!(
+            migration
+                .env("CLADE_WORKSPACE", "handoff")
+                .arg("migrate")
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (_coordinator, url) = start_service("handoff");
+        let agent = Path::new(env!("CARGO_BIN_EXE_clade"))
+            .with_file_name(format!("clade-agentd{}", env::consts::EXE_SUFFIX));
+        let result = harness
+            .env("CLADE_EXEC", env!("CARGO_BIN_EXE_clade"))
+            .env("CLADE_TEST_AGENT", agent)
+            .args(["tests/browser/handoff.cjs", &url])
+            .args(selection)
+            .stdin(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(result.success());
+        verify_handoff(&mut db);
+    }
+}
+
+fn verify_handoff(db: &mut postgres::Client) {
+    let rows = db
+        .query(
+            "SELECT device,payload#>>'{change,digest}',result->>'status',result->>'error',
+        payload#>>'{fence,instance}',payload#>>'{fence,epoch}' FROM clade.device_requests
+        WHERE workspace='handoff' AND payload#>>'{change,kind}'='submit' ORDER BY device",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    let stale = rows
+        .iter()
+        .find(|r| r.get::<_, Option<&str>>(3) == Some("stale_attempt"))
+        .unwrap();
+    let accepted = rows
+        .iter()
+        .find(|r| r.get::<_, Option<&str>>(2) == Some("submitted"))
+        .unwrap();
+    assert_ne!(stale.get::<_, &str>(0), accepted.get::<_, &str>(0));
+    assert_ne!(stale.get::<_, &str>(4), accepted.get::<_, &str>(4));
+    assert_eq!(stale.get::<_, &str>(5), "1");
+    assert_eq!(accepted.get::<_, &str>(5), "2");
+    let log: Value = db
+        .query_one(
+            "SELECT snapshot->'log' FROM clade.runs WHERE workspace='handoff' AND run='handoff'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    let digest = accepted.get::<_, &str>(1);
+    let recorded: String = db
+        .query_one(
+            "SELECT details#>>'{receipt,candidate_sha256}' FROM clade.executions
+        WHERE workspace='handoff' AND run='handoff' AND epoch=2 AND ended='submitted'
+          AND device=$1 AND instance=$2",
+            &[&accepted.get::<_, &str>(0), &accepted.get::<_, &str>(4)],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(digest, recorded);
+    let report = clade_engine::replay(&serde_json::from_value(log.clone()).unwrap()).unwrap();
+    assert_eq!(report.schema, clade_engine::NETWORK_SCHEMA);
+    let clade_engine::Phase::Submitted { head } = report.state else {
+        panic!("missing accepted candidate")
+    };
+    assert_eq!(head.as_str(), format!("candidate-{digest}"));
+    let events = log["events"].as_array().unwrap();
+    let claims: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"]["kind"] == "claim")
+        .collect();
+    assert_eq!(claims.len(), 2);
+    assert_eq!(claims[0]["source"], stale.get::<_, &str>(0));
+    assert_eq!(claims[1]["source"], accepted.get::<_, &str>(0));
+    assert!(claims[1]["at"].as_u64().unwrap() >= claims[0]["event"]["until"].as_u64().unwrap());
+    assert_eq!(events.last().unwrap()["source"], accepted.get::<_, &str>(0));
+    assert_eq!(events.last().unwrap()["event"]["kind"], "submit");
+    let audit = db
+        .query(
+            "SELECT event->>'device', result FROM clade.audit WHERE workspace='handoff'
+        AND event#>>'{operation,change,kind}'='submit' ORDER BY seq",
+            &[],
+        )
+        .unwrap();
+    assert_eq!(audit.len(), 2);
+    assert_eq!(audit[0].get::<_, &str>(0), stale.get::<_, &str>(0));
+    assert_eq!(audit[0].get::<_, Value>(1)["error"], "stale_attempt");
+    assert_eq!(audit[1].get::<_, &str>(0), accepted.get::<_, &str>(0));
+    assert_eq!(audit[1].get::<_, Value>(1)["status"], "submitted");
+    println!("PASS: real-time handoff, one submitted result, one stale diagnostic, v2 replay");
 }

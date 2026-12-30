@@ -11,6 +11,42 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M4
 
 Windows PowerShell、Rust 2024、Git、Chrome、Node 和本机 Docker Compose/Buildx。脚本在独立临时集群运行，用临时 Git 仓库和虚拟认证器完成真实浏览器审批。两个不同主机名、独立令牌的 Linux 客户容器各自构造 HTTP 请求，经标准输入输出隧道和宿主机屏障并发认领。实际的 `clade-agentd` 进程分别执行 Prettier 和 Codex。测试模型仅返回固定的合成事件流；不会调用云端、访问用户 Codex 配置或证明模型能写出正确代码。`execution-test` 配置只供测试，切勿在真实工作流中将其作为模型服务。
 
+<a id="handoff"></a>
+
+## 双机交接验收
+
+先按上节安装浏览器测试依赖。以下三种模式都会先运行 `-M4` 原套件，再在独立 `handoff` 工作区通过 Chrome 完成新的审批。测试会在各自临时目录内生成固定内容的两次 Git 提交和独立克隆，不改 Clade 工作树。预留至少 30 秒等待真实租约到期。
+
+```powershell
+# 本机演练，两个独立进程和克隆，报告 local-rehearsal
+powershell -NoProfile -File tests\postgres\check.ps1 -M4 -Handoff
+
+# Kiri / Linux amd64 Docker：显式启用独立的 Docker Engine，报告 docker-peer
+powershell -NoProfile -File tests\postgres\check.ps1 -M4 -Handoff -PeerDocker
+
+# 仅当第二台受控物理主机已授权并完成下列准备。lab-b 是示例 SSH 别名。
+powershell -NoProfile -File tests\postgres\check.ps1 -M4 -Handoff -Peer lab-b
+```
+
+**Docker 对端**：本阶段按用户接受的 Docker 双执行环境验收。需要可运行特权容器、支持私有 cgroup 命名空间的本地 Linux amd64 引擎，以及已安装 `x86_64-unknown-linux-musl` 目标的 Rust 工具链。用 `rustup target list --installed` 核对，缺失时由管理员先安装。首次构建需下载公开镜像和依赖，不使用模型账号、API key 或私有代码仓库。脚本仅在当前进程使用 `rust-lld` 交叉编译 Linux 设备和隔离测试二进制。
+
+只有 `-PeerDocker` 会加载[额外 Compose 文件](../../infra/peer/compose.yaml)。[临时对端](../../infra/peer/Dockerfile) 使用特权模式运行内部 Docker daemon，**只能在可信专用测试环境使用**，不是针对恶意代码的安全边界。无宿主目录、控制套接字或端口映射，`network_mode: none`，内部 daemon 只监听 Unix 套接字。通过本机 Docker 管道复制测试所需文件和执行镜像，不复制整个工程或用户配置。[准备程序](../../tests/browser/docker-peer.cjs) 核对项目、服务、挂载和执行镜像，内部设备以 UID 1000 运行，能管理该临时引擎；其下的业务执行器不持有任何 Docker 套接字。
+
+成功时应看到内层 `T07/T16` 通过、`distinct Docker Engines`、`mode` 为 `docker-peer`，以及 PostgreSQL 审计与重放断言通过。设备主机名、引擎 ID 和克隆路径仅比较摘要；相同引擎不能通过。Windows 与容器内 Linux 分别运行本机版和 musl 版 `clade-agentd`。各实例首次心跳按实例标签检查正在运行的执行镜像 ID 与导入时一致。协调机负责浏览器审批，两个设备经独立标准输入输出中继通信。不是两台物理机、两台独立虚拟机或公网传输测试。脚本退出时移除本次随机项目的对端、数据库、临时卷和专属对端镜像标签，保留共享执行镜像与构建缓存。失败不会改跑其他模式。`-PeerDocker` 与 `-Peer` 互斥。
+
+**可选 SSH 对端准备**（仅在额外验证物理主机时，由管理员在第二台机器上操作）：
+
+1. 使用相同版本、受信的 Clade 检出，准备 Git、Node 22 或更新版本、Rust 工具链及本地 Linux amd64 Docker。运行 `cargo build --locked -p clade-runner` 和 `docker build --load -t clade-executor:0.180.0 ./infra/runner`，确保当前账号可以使用本机 Docker、临时目录可绑定挂载，容器的非 root 用户可写测试副本。原生 Linux 请核对绑定文件的所有者与镜像用户 UID 1000 的兼容性。不要开放 Docker TCP 端口。
+2. 在对端根目录设置 `CLADE_DOCKER_ENDPOINT` 为本地 Docker 管道或 Unix 套接字，执行 `cargo test --locked -p clade-runner --lib read_only_and_late_cleanup -- --ignored --nocapture`，保留 `1 passed` 的输出。协调机也会执行这项检查。它使只读审查与写进程同时存在，验证不能写文件、不能创建 `.git`，且旧容器清理后同一个写进程仍可继续。
+3. 由管理员提供已核验主机密钥的专用 SSH 别名，保证非交互执行固定命令 `clade-m4-peer` 时只运行该检出中的 `node tests/browser/peer.cjs`，工作目录和脚本路径由对端固定，标准输出仅限协议。可在受控账号的命令目录配置入口，例如 `exec node /srv/clade/tests/browser/peer.cjs`。默认使用相对项目目录的 `target/debug/clade-agentd`（Windows 为 `.exe`）。无需向对端复制协调机配置、数据库凭据、浏览器登录或模型账号。
+4. 确认别名对应**不同物理主机**，且双方均获授权处理合成测试资料。脚本不扫描或自动配置主机，不接受任意远程命令和参数。SSH 使用批处理和严格主机校验，不转发代理、X11 或端口；不可达、同名主机或副本提交不匹配均为失败，不改跑本机。主机名摘要是防误用检查，不是物理身份认证。
+
+**证据**：[协调端](../../tests/browser/handoff.cjs) 在首轮两个拉取请求都就绪后才转发；[对端](../../tests/browser/peer.cjs) 运行真实 `clade-agentd once`，仅连接自己的回环中继。中继经标准输入输出传递合成的设备消息；协调端分别使用独立令牌，仅转发到临时服务的 `/device`。第一次交工与重试在入库前被中断，后续失败通知也被丢弃。测试读取 PostgreSQL 的时间与截止值等待自然过期，不修改交接任务时间。另一端重领并准备好工作树后，协调端暂缓转发新回执，先补送旧回执并重试旧认领。确认新租约仍有效、工作历史不变且运行仍在第二代后，才允许新回执入库。此故障注入针对设备请求传输，不是关机或中断整个 SSH 会话。
+
+第二代交工首次入库后，协调端暂扣成功响应，等待设备实际超时并用原请求 ID 重试。成功需同时满足：脚本退出 0、对应的 `mode`、两代实例分别为 `expired` 和 `submitted`、旧回执报 `stale_attempt`、两边原始和格式化字节摘要匹配、审计先有一条拒绝再有一条成功、v2 重放的候选与第二代回执摘要一致。
+
+跨物理机记录另需 `ssh-peer`、两端隔离测试输出和管理员确认的设备对应关系。只分享脱敏结果，不提供令牌、私钥或原始协议帧。任一端意外中断时，中继先关闭连接，给设备进程留出 35 秒回收容器；超时会报告实例和保留的现场。先确认执行实例已退出，再处理该次遗留的 `clade-handoff-*` 临时目录；不要批量清理其他测试实例。
+
 ## 从已批准运行开始
 
 1. 使用独立 M3 正式配置的数据库，停写备份后 `clade migrate`。以 [M3 流程](../m3/README.md) 建立设计和计划。提案及启动时把示例 `b1`、`h1` 换成同一受信仓库的真实完整小写 Git 提交 OID，`base` 是 `head` 的祖先；把路径换成实际受约束的普通文本文件。示例中的短 ID 不可用于 M4。每次换目标都需要新卡和新审批。

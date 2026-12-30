@@ -1,0 +1,62 @@
+// Prepare a disposable, offline Docker peer. The executor image is streamed
+// as bytes: Windows PowerShell 5 pipelines are not binary safe.
+const assert = require('node:assert/strict');
+const {execFileSync,spawn} = require('node:child_process');
+const {pipeline} = require('node:stream/promises');
+const {once} = require('node:events');
+const {resolve} = require('node:path');
+
+const [project,id,agent,check]=process.argv.slice(2);
+const endpoint=process.env.CLADE_DOCKER_ENDPOINT;
+assert.match(endpoint,/^(npipe:\/\/\/\/\.\/pipe\/|unix:\/\/\/)/);
+assert.match(project,/^clade-pg-[0-9a-f]{32}$/);
+assert.match(id,/^[0-9a-f]{64}$/);
+const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^CLADE_/i.test(k)));
+const options={env,windowsHide:true,timeout:90000};
+const host=['--host',endpoint];
+const docker=(...args)=>execFileSync('docker',[...host,...args],{...options,encoding:'utf8'}).trim();
+const user=['--user','1000:2375','--env','HOME=/tmp'];
+const image='clade-executor:0.180.0';
+
+async function importImage() {
+  const save=spawn('docker',[...host,'image','save',image],{...options,stdio:['ignore','pipe','inherit']});
+  const load=spawn('docker',[...host,'exec','-i',...user,id,'docker','load'],{...options,stdio:['pipe','inherit','inherit']});
+  try {
+    const [saved,loaded]=await Promise.all([once(save,'close'),once(load,'close'),pipeline(save.stdout,load.stdin)]);
+    assert.equal(saved[0],0);
+    assert.equal(loaded[0],0);
+  }finally {
+    if(save.exitCode===null)save.kill();
+    if(load.exitCode===null)load.kill();
+  }
+}
+
+async function prepare() {
+  const [container]=JSON.parse(docker('inspect','--type','container',id));
+  const labels=container.Config.Labels;
+  assert.equal(labels['com.docker.compose.project'],project);
+  assert.equal(labels['com.docker.compose.service'],'peer');
+  assert.equal(container.Image,docker('image','inspect',`clade-m4-peer:${project}`,'--format','{{.Id}}'));
+  assert.equal(container.HostConfig.NetworkMode,'none');
+  assert.equal(Object.keys(container.NetworkSettings.Ports||{}).length,0);
+  for(const mount of container.Mounts) {
+    assert.equal(mount.Type,'volume');
+    assert.equal(mount.Destination,'/var/lib/docker');
+  }
+  const agentPath='/app/target/debug/clade-agentd';
+  for(const [source,target] of [[agent,agentPath],[check,'/app/check'],
+    ['tests/browser/peer.cjs','/app/tests/browser/peer.cjs'],
+    ['fixtures/m4/formatter.json','/app/fixtures/m4/formatter.json']]) {
+    docker('cp',resolve(source),`${id}:${target}`);
+  }
+  docker('exec',id,'chmod','755',agentPath,'/app/check');
+  await importImage();
+  const key=['image','inspect',image,'--format','{{.Id}}'];
+  assert.equal(docker('exec',...user,id,'docker',...key),process.env.CLADE_M4_EXECUTOR_ID);
+  assert.equal(docker(...key),process.env.CLADE_M4_EXECUTOR_ID);
+  const report=docker('exec',...user,'--env','CLADE_DOCKER_ENDPOINT=unix:///var/run/docker.sock',id,
+    '/app/check','--exact','container::tests::read_only_and_late_cleanup','--ignored','--nocapture');
+  assert.match(report,/test result: ok\. 1 passed; 0 failed;/);
+  console.log('PASS: isolated Linux peer, executor image identity, T07/T16 on inner engine');
+}
+prepare().catch(error=>{console.error(`M4 Docker peer setup failed: ${error.code||error.name}`);process.exitCode=1;});

@@ -1,7 +1,12 @@
 # All suites run in a disposable Compose project, never in the dev database.
 [CmdletBinding()]
-param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4)
+param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4,
+    [switch]$Handoff, [switch]$PeerDocker,
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')][string]$Peer)
 if (@($M1,$M2,$M3,$M4 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
+if ($Handoff -and !$M4) { throw 'Handoff requires -M4' }
+if ($PeerDocker -and (!$Handoff -or $PSBoundParameters.ContainsKey('Peer'))) { throw 'PeerDocker requires -M4 -Handoff without -Peer' }
+if ($PSBoundParameters.ContainsKey('Peer') -and (!$Handoff -or !$Peer)) { throw 'Peer requires -M4 -Handoff and a trusted SSH alias' }
 $ErrorActionPreference = 'Stop'
 $name = 'clade-pg-' + [guid]::NewGuid().ToString('N')
 $context = docker context show
@@ -9,6 +14,7 @@ if ($LASTEXITCODE) { throw 'Cannot determine local Docker context' }
 $endpoint = docker context inspect $context --format '{{.Endpoints.docker.Host}}'
 if ($LASTEXITCODE -or $endpoint -notmatch '^(npipe:////\./pipe/|unix:///)') { throw 'Select a local Docker context' }
 $compose = @('--host', $endpoint, 'compose', '-f', 'compose.yaml', '-p', $name)
+if ($PeerDocker) { $compose += @('-f', 'infra/peer/compose.yaml') }
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 try {
     $listener.Start()
@@ -31,6 +37,8 @@ if ($M4) {
     $compose += @('--profile','execution-test')
     $settings.CLADE_DOCKER_ENDPOINT=$endpoint
     $settings.CLADE_MODEL_NETWORK=''
+    # Never infer remote execution from a caller's environment or Docker context.
+    $settings.CLADE_M4_HANDOFF = if ($Handoff) { 'yes' } else { '' }
 }
 if ($M2) {
     $compose += @('--profile', 'knowledge')
@@ -39,6 +47,17 @@ if ($M2) {
     $settings.CLADE_EMBEDDINGS = 'local'
 }
 $previous = @{}
+$builtPeer = $false
+function Build-PeerBinary([string[]]$CargoArgs) {
+    $artifacts = @(cargo @CargoArgs --locked --target-dir target/m1-integration --target x86_64-unknown-linux-musl -p clade-runner --message-format json-render-diagnostics |
+        ForEach-Object {
+            $record = $_ | ConvertFrom-Json
+            if ($record.reason -eq 'compiler-artifact' -and $record.executable) { $record.executable }
+        })
+    if ($LASTEXITCODE -or $artifacts.Count -ne 1) { throw 'Expected one musl artifact; check the x86_64-unknown-linux-musl target' }
+    return $artifacts[0]
+}
+
 Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
     foreach ($key in $settings.Keys) {
@@ -46,6 +65,18 @@ try {
         [Environment]::SetEnvironmentVariable($key, $settings[$key])
     }
     $services = @('postgres')
+    if ($PeerDocker) {
+        # Only the opt-in overlay runs a privileged daemon. It has a private
+        # cgroup namespace, no network, and only a disposable data volume.
+        $previous.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = $env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER
+        $env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = 'rust-lld'
+        $linuxAgent = Build-PeerBinary @('build','--bin','clade-agentd')
+        $linuxCheck = Build-PeerBinary @('test','--no-run','--lib')
+        docker --context $context build --load -t "clade-m4-peer:$name" ./infra/peer
+        if ($LASTEXITCODE) { throw 'Peer build failed' }
+        $builtPeer = $true
+        $services += 'peer'
+    }
     if ($M4) {
         docker --context $context build --load -t clade-executor:0.180.0 ./infra/runner
         if ($LASTEXITCODE) { throw 'Executor build failed' }
@@ -60,14 +91,30 @@ try {
     if ($LASTEXITCODE) { throw 'PostgreSQL container failed to start' }
 
     if ($M4) {
+        if ($PeerDocker) {
+            $peerId = docker @compose ps -q peer
+            if ($LASTEXITCODE -or $peerId -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing peer ID' }
+            $previous.CLADE_M4_EXECUTOR_ID = $env:CLADE_M4_EXECUTOR_ID
+            $env:CLADE_M4_EXECUTOR_ID = docker --host $endpoint image inspect clade-executor:0.180.0 --format '{{.Id}}'
+            if ($LASTEXITCODE -or $env:CLADE_M4_EXECUTOR_ID -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing executor image ID' }
+            node tests/browser/docker-peer.cjs $name $peerId $linuxAgent $linuxCheck
+            if ($LASTEXITCODE) { throw 'Peer setup or isolation check failed' }
+        }
         $env:CLADE_MODEL_NETWORK=docker --host $endpoint network inspect --format '{{.Id}}' "${name}_execution"
         if ($LASTEXITCODE -or $env:CLADE_MODEL_NETWORK -notmatch '^[a-f0-9]{64}$') { throw 'Missing isolated test network' }
         cargo build --locked --target-dir target/m1-integration -p clade-runner
         if ($LASTEXITCODE) { throw 'Runner build failed' }
         cargo test --locked --target-dir target/m1-integration -p clade-runner --lib -- --ignored --nocapture --test-threads=1
         if ($LASTEXITCODE) { throw 'Executor isolation failed' }
-        cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m4 -- --ignored --nocapture --test-threads=1
+        # Only this invocation's explicit argument can opt in to SSH. An
+        # inherited environment variable is never a remote selector.
+        $selection = if ($PeerDocker) { "docker:$peerId" } elseif ($Peer) { "peer:$Peer" } else { 'local' }
+        $selection | cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m4 -- --ignored --nocapture --test-threads=1
         if ($LASTEXITCODE) { throw 'M4 integration failed' }
+        if ($Handoff) {
+            node --test tests/browser/handoff.test.cjs
+            if ($LASTEXITCODE) { throw 'Handoff evidence checks failed' }
+        }
         return
     }
 
@@ -107,8 +154,18 @@ try {
 } finally {
     try {
         # Only remove the volume of this run's random project, never clade-dev.
-        docker @compose down --volumes --timeout 10
-        if ($LASTEXITCODE) { throw "Could not clean up test project $name" }
+        $cleanupFailures = @()
+        try {
+            docker @compose down --volumes --timeout 10
+            if ($LASTEXITCODE) { throw "Compose exit $LASTEXITCODE" }
+        } catch { $cleanupFailures += "project ${name}: $_" }
+        if ($builtPeer) {
+            try {
+                docker --host $endpoint image rm "clade-m4-peer:$name"
+                if ($LASTEXITCODE) { throw "Docker exit $LASTEXITCODE" }
+            } catch { $cleanupFailures += "image clade-m4-peer:${name}: $_" }
+        }
+        if ($cleanupFailures.Count) { throw ("Cleanup failed: " + ($cleanupFailures -join ', ')) }
     } finally {
         foreach ($key in $previous.Keys) {
             [Environment]::SetEnvironmentVariable($key, $previous[$key])

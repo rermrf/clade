@@ -2,8 +2,7 @@
 const {chromium}=require('playwright-core');
 const assert=require('node:assert/strict');
 const {enroll,authorize,post,fixture,write,publish,source}=require('./review.cjs');
-async function main() {
-  const [url,base,head]=process.argv.slice(2);
+async function seed(url,base,head,names) {
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('CLADE_')));
   const browser=await chromium.launch({channel:'chrome',headless:true,env});
   try {
@@ -11,7 +10,7 @@ async function main() {
     for(const role of ['safety','simplicity','source','approver'])roles.push(await enroll(browser,url,role,role));
     publish(0,source);
     write(fixture('m1/idea'));write(fixture('m1/design'));
-    for(const name of ['race','format','codex','control','expiry','revoke','stall','revision']) {
+    for(const name of names) {
       const plan=fixture('m1/plan');plan.request_id='plan-'+name;plan.command.id=name;
       write(plan);
       const card=fixture('m3/propose');card.request_id='card-'+name;card.command.plan.id=name;
@@ -27,4 +26,9 @@ async function main() {
     }
   } finally { await browser.close(); }
 }
-main().catch(err=>{console.error(err);process.exitCode=1;});
+module.exports={seed};
+if(require.main===module) {
+  const [url,base,head]=process.argv.slice(2);
+  seed(url,base,head,['race','format','codex','control','expiry','revoke','stall','revision'])
+    .catch(err=>{console.error(err);process.exitCode=1;});
+}

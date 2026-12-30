@@ -1,0 +1,179 @@
+// Test-only peer. The coordinator cannot supply paths, executable names or shell code.
+const {execFileSync, spawn} = require('node:child_process');
+const {randomBytes, createHash} = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const {createInterface} = require('node:readline');
+const {once} = require('node:events');
+const assert = require('node:assert/strict');
+
+const capability = require('../../fixtures/m4/formatter.json');
+const guest=process.argv[2]==='--docker-guest';
+const checkEngine=guest || process.argv[2]==='--docker-host';
+const exe = process.platform === 'win32' ? 'clade-agentd.exe' : 'clade-agentd';
+const agent = process.env.CLADE_TEST_AGENT || path.resolve(__dirname, '../../target/debug', exe);
+const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLADE_|GIT_)/i.test(k)));
+const token = randomBytes(32).toString('hex'); // local relay only, never a coordinator credential
+const send = frame => {
+  if(process.stdout.writable) process.stdout.write(JSON.stringify(frame) + '\n');
+};
+const hash = text => createHash('sha256').update(text).digest('hex');
+const options = {encoding:'utf8', windowsHide:true, timeout:15000, stdio:['ignore','pipe','pipe']};
+
+function repository(dir) {
+  const date = '2001-01-01T00:00:00Z';
+  const config=path.join(dir,'empty.gitconfig');
+  fs.writeFileSync(config,'',{flag:'wx'});
+  const env = {...clean, GIT_CONFIG_NOSYSTEM:'1', GIT_CONFIG_GLOBAL:config,
+    GIT_AUTHOR_DATE:date, GIT_COMMITTER_DATE:date, GIT_TERMINAL_PROMPT:'0'};
+  const git = (cwd,...args) => execFileSync('git', ['-c','core.hooksPath=/dev/null',
+    '-c','core.autocrlf=false','-c','user.name=Fixture','-c','user.email=m4@example.invalid',
+    ...args], {...options,env,cwd}).trim();
+  const source=path.join(dir,'origin');
+  const repo=path.join(dir,'clone');
+  const root=path.join(dir,'trees');
+  fs.mkdirSync(root);
+  git(dir,'init','--object-format=sha1','--initial-branch=fixture','origin');
+  const file='src/tasks/sample.json';
+  fs.mkdirSync(path.join(source,'src/tasks'),{recursive:true});
+  function commit(text) {
+    fs.writeFileSync(path.join(source,file),text);
+    git(source,'add',file);
+    git(source,'commit','-qm','fixture');
+    return git(source,'rev-parse','HEAD');
+  }
+  const base=commit('{}');
+  const head=commit('{"n":1}');
+  git(dir,'clone','--no-local','origin','clone');
+  assert.equal(git(repo,'rev-parse','HEAD'),head);
+  return {base,head,repo,root,file};
+}
+
+async function main() {
+  const endpoint=process.env.CLADE_DOCKER_ENDPOINT || execFileSync('docker',['context','inspect','--format','{{.Endpoints.docker.Host}}'],{...options,env:clean}).trim();
+  if(!/^(npipe:\/\/\/\/\.\/pipe\/|unix:\/\/\/)/.test(endpoint)) throw Error('not local');
+  const docker=(...args)=>execFileSync('docker',['--host',endpoint,...args],{...options,env:clean}).trim();
+  docker('image','inspect','--format','{{.Id}}','clade-executor:0.180.0');
+  const engine=checkEngine ? docker('info','--format','{{.ID}}') : undefined;
+  if(checkEngine && (!engine || engine==='<no value>')) throw Error('missing engine identity');
+  const parent=fs.realpathSync(os.tmpdir());
+  const dir=fs.mkdtempSync(path.join(parent,'clade-handoff-'));
+  const owner=fs.statSync(dir);
+  const replies=new Map();
+  let serial=0, running, timer, instance, cleanupError, checkedImage;
+  const lines=createInterface({input:process.stdin,crlfDelay:Infinity});
+  process.stdout.on('error',()=>lines.close());
+  const server=http.createServer(async (req,res)=>{
+    if(req.method!=='POST' || req.url!=='/device' || req.headers.authorization!==`Bearer ${token}`) {
+      res.writeHead(403).end();return;
+    }
+    try {
+      let body='';
+      req.setEncoding('utf8');
+      for await(const part of req){body+=part;if(body.length>16384)throw Error('size');}
+      const request=JSON.parse(body);
+      const seq=++serial;
+      replies.set(seq,res);
+      // A slow control link can outlive one of agentd's HTTP attempts.
+      // Retain the sequence until its reply arrives, not the dead socket.
+      res.once('close',()=>{if(replies.has(seq))replies.set(seq,null);});
+      let image;
+      if(checkEngine && instance && request.command?.change?.kind==='heartbeat') {
+        if(checkedImage?.instance!==instance) {
+          const id=docker('ps','--quiet','--no-trunc','--filter',`label=clade.instance=${instance}`);
+          assert.match(id,/^[a-f0-9]{64}$/);
+          const digest=docker('inspect','--type','container','--format','{{.Image}}',id);
+          assert.match(digest,/^sha256:[0-9a-f]{64}$/);
+          checkedImage={instance,digest};
+        }
+        image=checkedImage.digest;
+      }
+      send({kind:'request',seq,request,image});
+    }catch{res.writeHead(400).end();}
+  });
+  try {
+    const {base,head,repo,root,file}=repository(dir);
+    server.listen(0,'127.0.0.1');
+    await once(server,'listening');
+    const cap=path.join(dir,'capability.json');
+    fs.writeFileSync(cap,JSON.stringify(capability));
+    send({kind:'ready',version:1,base,head,host:hash(os.hostname().toLowerCase()),copy:hash(repo),
+      engine:checkEngine?hash(engine):undefined,platform:process.platform});
+    timer=setTimeout(()=>lines.close(),150000);
+    for await(const line of lines) {
+      const msg=JSON.parse(line);
+      if(msg.kind==='reply') {
+        if(!replies.has(msg.seq))throw Error('orphan reply');
+        const res=replies.get(msg.seq);
+        replies.delete(msg.seq);
+        if(!res)continue;
+        const id=msg.body?.result?.fence?.instance;
+        if(typeof id==='string' && /^[0-9a-f-]{36}$/.test(id))instance=id;
+        if(msg.drop)res.destroy();
+        else res.writeHead(msg.status,{'content-type':'application/json'}).end(JSON.stringify(msg.body));
+      }else if(msg.kind==='once' && !running) {
+        const env={...clean,CLADE_DEVICE_PORT:String(server.address().port),CLADE_DEVICE_TOKEN:token,
+          CLADE_DEVICE_REPO:repo,CLADE_DEVICE_ROOT:root,CLADE_DOCKER_ENDPOINT:endpoint};
+        const child=running=spawn(agent,['once',cap],{env,windowsHide:true,stdio:['ignore','pipe','pipe']});
+        let stdout='',stderr='';
+        child.stdout.on('data',buf=>{stdout+=buf;});
+        child.stderr.on('data',buf=>{stderr+=buf;});
+        child.on('error',()=>lines.close());
+        child.once('close',code=>{
+          running=undefined;
+          let result;
+          try{result=JSON.parse(code===0?stdout:stderr.trim().split('\n').at(-1));}
+          catch{result={error:'agent_failed'};}
+          if(code!==0 && result.error!=='transport_error') {
+            cleanupError ??= ['docker_failed','docker_timeout','docker_unavailable'].includes(result.error)
+              ? result.error : 'agent_failed';
+          }
+          send({kind:'exit',code,result});
+        });
+      }else if(msg.kind==='inspect' && !running) {
+        const [id,...rest]=fs.readdirSync(root);
+        if(rest.length || !/^[0-9a-f-]{36}$/.test(id))throw Error('unexpected worktrees');
+        const original=fs.readFileSync(path.join(repo,file),'utf8');
+        const edited=fs.readFileSync(path.join(root,id,file),'utf8');
+        send({kind:'tree',id,original:hash(original),edited:hash(edited)});
+      }else if(msg.kind==='stop') {
+        return;
+      }else throw Error('protocol');
+    }
+    throw Error('peer disconnected');
+  }finally{
+    clearTimeout(timer);
+    lines.close();server.close();server.closeAllConnections();
+    // Disconnect the relay first so agentd can catch lease loss and close
+    // its own immutable Docker ID. Never infer a removal target from a PID.
+    const interrupted=!!running;
+    if(running) {
+      const child=running;
+      const stop=setTimeout(()=>{
+        if(running===child) {
+          cleanupError='shutdown_timeout';
+          child.kill();
+        }
+      },35000);
+      try {await new Promise(resolve=>child.once('close',resolve));} finally {clearTimeout(stop);}
+    }
+    if(interrupted || cleanupError) {
+      const location=guest?'disposable=compose-peer':`retained=${path.basename(dir)}`;
+      console.error(`M4 cleanup unconfirmed: instance=${instance || 'unassigned'}, ${location}, reason=${cleanupError || 'disconnected'}`);
+      process.exitCode=1;
+    } else {
+      const resolved=fs.realpathSync(dir);
+      const actual=fs.lstatSync(dir);
+      if(resolved!==dir || path.dirname(resolved)!==parent || actual.isSymbolicLink() ||
+         actual.ino!==owner.ino || actual.dev!==owner.dev) throw Error('test directory changed');
+      fs.rmSync(resolved,{recursive:true,maxRetries:3});
+    }
+  }
+}
+main().catch(error=>{
+  const location=error.stack?.match(/peer\.cjs:\d+:\d+/)?.[0] || 'startup';
+  console.error(`M4 peer failed at ${location} (${error.code || error.name}, ${error.status ?? 'no exit code'})`);
+  process.exitCode=1;
+});

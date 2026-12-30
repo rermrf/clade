@@ -1,0 +1,17 @@
+# Opt-in overlay only. No host mounts, host namespace sharing, or TCP endpoint.
+services:
+  peer:
+    image: clade-m4-peer:${COMPOSE_PROJECT_NAME}
+    pull_policy: never
+    privileged: true
+    cgroup: private
+    network_mode: none
+    volumes:
+      - peer-data:/var/lib/docker
+    healthcheck:
+      test: ["CMD", "docker", "--host", "unix:///var/run/docker.sock", "version", "--format", "{{.Server.Version}}"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+volumes:
+  peer-data:
