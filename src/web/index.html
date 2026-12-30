@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clade · 评审工作区</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><div class="bar">
+    <strong><svg aria-hidden="true"><use href="/icons.svg#git-branch"/></svg>Clade</strong>
+    <span id="workspace">评审工作区</span>
+    <span id="identity"></span>
+    <button id="logout" title="退出登录" aria-label="退出登录" hidden><svg aria-hidden="true"><use href="/icons.svg#log-out"/></svg></button>
+  </div></header>
+  <main>
+    <div id="notice" role="alert"></div>
+    <div id="progress" role="status">正在读取工作区…</div>
+    <form id="access" hidden>
+      <h1>登录工作区</h1>
+      <label>账号<input name="account" autocomplete="username" maxlength="128" required></label>
+      <label id="invite" hidden>一次性邀请<input type="password" name="invitation" autocomplete="off"></label>
+      <button class="primary" type="submit"><svg aria-hidden="true"><use href="/icons.svg#key-round"/></svg><span>使用通行密钥登录</span></button>
+      <button type="button" id="switch">首次注册</button>
+    </form>
+    <section id="board" hidden>
+      <nav><button id="back" hidden><svg aria-hidden="true"><use href="/icons.svg#arrow-left"/></svg>全部评审</button>
+      <h1 id="heading" tabindex="-1">评审队列</h1>
+      <button id="refresh" title="刷新" aria-label="刷新"><svg aria-hidden="true"><use href="/icons.svg#refresh-cw"/></svg></button></nav>
+      <div id="content"></div>
+    </section>
+  </main>
+</body>
+</html>

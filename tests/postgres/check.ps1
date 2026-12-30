@@ -1,7 +1,7 @@
 # All suites run in a disposable Compose project, never in the dev database.
 [CmdletBinding()]
-param([switch]$M1, [switch]$M2)
-if ($M1 -and $M2) { throw 'Select one milestone' }
+param([switch]$M1, [switch]$M2, [switch]$M3)
+if (($M1 -and $M2) -or ($M3 -and ($M1 -or $M2))) { throw 'Select one milestone' }
 $ErrorActionPreference = 'Stop'
 $name = 'clade-pg-' + [guid]::NewGuid().ToString('N')
 $context = docker context show
@@ -22,7 +22,7 @@ $settings = @{
     CLADE_PG_PASSWORD = $password
     CLADE_PG_PORT = $port
 }
-if ($M1 -or $M2) {
+if ($M1 -or $M2 -or $M3) {
     $settings.CLADE_M1_TEST_PORT = $port
     $settings.CLADE_M1_TEST_PASSWORD = $password
     $settings.CLADE_M1_TEST_DATA = "/var/lib/postgresql/data/$name"
@@ -48,6 +48,12 @@ try {
     }
     docker @compose up --no-build --wait --wait-timeout 60 @services
     if ($LASTEXITCODE) { throw 'PostgreSQL container failed to start' }
+
+    if ($M3) {
+        cargo test --locked --target-dir target/m1-integration --test postgres_m3 -- --ignored --nocapture --test-threads=1
+        if ($LASTEXITCODE) { throw 'M3 integration failed' }
+        return
+    }
 
     if ($M1 -or $M2) {
         $suite = 'postgres_m1'

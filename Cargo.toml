@@ -16,6 +16,8 @@ edition = "2024"
 simulation = ["clade-store/simulation"]
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "signal"] }
 clade-engine = { path = "crates/engine" }
 clade-store = { path = "crates/store" }
 serde.workspace = true

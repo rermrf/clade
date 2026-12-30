@@ -13,6 +13,51 @@ pub(crate) fn report(run: &Run) -> Result<Report> {
 }
 
 impl Context<'_, '_> {
+    /// Single-design proofs remain withdrawn even if a conflicting rule moves away.
+    pub(crate) fn withdraw_overlaps(
+        &mut self,
+        design: &DocumentId,
+        repository: &clade_engine::RepositoryId,
+        paths: &[String],
+    ) -> Result<()> {
+        let ws = self.workspace.as_str();
+        let params: &[&(dyn postgres::types::ToSql + Sync)] =
+            &[&ws, &design.as_str(), &repository.as_str()];
+        let affected=self.tx.query("SELECT snapshot FROM clade.runs
+            WHERE workspace=$1 AND design<>$2 AND snapshot#>>'{log,manifest,repository}'=$3 ORDER BY run",params)?;
+        for row in affected {
+            let mut run: Run = decode(row.get(0))?;
+            if clade_engine::fixed::covers(paths, &run.path)
+                && !matches!(
+                    report(&run)?.state,
+                    Phase::Stopped { .. } | Phase::Succeeded { .. }
+                )
+            {
+                self.record(&mut run, RoleId::Coordinator, Event::Cancel {})?;
+            }
+        }
+        let cards = self.tx.query(
+            "SELECT DISTINCT ON (plan) plan,serial,bundle#>>'{target,path}'
+            FROM clade.cards WHERE workspace=$1 AND bundle#>>'{binding,design,id}'<>$2
+            AND bundle->>'repository'=$3 ORDER BY plan,serial DESC",
+            params,
+        )?;
+        for row in cards {
+            if clade_engine::fixed::covers(paths, row.get(2)) {
+                self.tx.execute(
+                    "INSERT INTO clade.withdrawals VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+                    &[
+                        &ws,
+                        &row.get::<_, String>(0),
+                        &row.get::<_, i64>(1),
+                        &self.request,
+                    ],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn start(
         &mut self,
         run: RunId,
@@ -98,14 +143,28 @@ impl Context<'_, '_> {
         let report = report(&run)?;
         let binding = run.binding();
         let approval = self.tx.query_one(
-            "SELECT to_jsonb(a) FROM clade.approvals a WHERE workspace=$1 AND plan=$2 AND rev=$3",
+            "SELECT CASE WHEN rc.serial IS NULL THEN to_jsonb(a)
+                ELSE to_jsonb(a) || jsonb_build_object('reviewer',p.account,'approved_at',v.recorded,
+                     'serial',rc.serial,'bundle',c.bundle,'digest',c.digest,'expires',c.expires,
+                     'ceremony',v.ceremony) END
+             FROM clade.approvals a
+             LEFT JOIN clade.run_cards rc ON rc.workspace=a.workspace AND rc.plan=a.plan AND rc.run=$4
+             LEFT JOIN clade.cards c ON (c.workspace,c.plan,c.serial)=(rc.workspace,rc.plan,rc.serial)
+             LEFT JOIN clade.reviews v ON (v.workspace,v.plan,v.serial)=(c.workspace,c.plan,c.serial)
+                  AND v.event#>>'{decision,action}'='approve'
+             LEFT JOIN clade.people p ON p.workspace=v.workspace AND p.handle=v.actor
+             WHERE a.workspace=$1 AND a.plan=$2 AND a.rev=$3",
             &[
                 &self.workspace.as_str(),
                 &binding.plan.id.as_str(),
                 &sql_number(binding.plan.revision.0.get())?,
+                &id.as_str(),
             ],
         )?;
-        let current = match self.authorized(&binding, &run.path) {
+        let current = match self
+            .authorized(&binding, &run.path)
+            .and_then(|_| self.check_run_card(id, &binding.plan.id))
+        {
             Ok(_) => json!({"current":true}),
             Err(Error::Refused(v)) => v,
             Err(e) => return Err(e),
@@ -126,6 +185,7 @@ impl Context<'_, '_> {
 
     pub fn reclaim(&mut self, run: RunId) -> Result<Value> {
         let snapshot = self.load(&run)?;
+        self.check_run_card(&run, &snapshot.log.manifest.plan.id)?;
         self.authorized(&snapshot.binding(), &snapshot.path)?;
         let Phase::Leased { until, .. } = report(&snapshot)?.state else {
             return refuse("invalid_transition");

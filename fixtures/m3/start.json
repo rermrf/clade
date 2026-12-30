@@ -1,0 +1,8 @@
+{
+  "request_id":"start-reviewed-1",
+  "command": {
+    "op":"start", "run":"reviewed", "plan":{"id":"PLAN-9", "revision":1},
+    "path":"src/tasks/export.rs", "base":"b1", "pr":12, "executor":"A",
+    "approval":{"serial":1, "head":"h1", "environment":"preview"}
+  }
+}

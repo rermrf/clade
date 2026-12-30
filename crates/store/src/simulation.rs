@@ -122,22 +122,7 @@ impl Context<'_, '_> {
                 return Err(Error::CorruptData);
             }
         }
-        // A newly effective overlapping rule cannot be silently left out of
-        // the old single-design proof, even if that rule is later superseded.
-        let affected = self.tx.query("SELECT snapshot FROM clade.runs
-            WHERE workspace=$1 AND design<>$2 AND snapshot#>>'{log,manifest,repository}'=$3 ORDER BY run",
-            &[&ws,&b.design.id.as_str(),&repository.as_str()])?;
-        for row in affected {
-            let mut run: Run = crate::decode(row.get(0))?;
-            if clade_engine::fixed::covers(&draft.paths, &run.path)
-                && !matches!(
-                    report(&run)?.state,
-                    Phase::Stopped { .. } | Phase::Succeeded { .. }
-                )
-            {
-                self.record(&mut run, RoleId::Coordinator, Event::Cancel {})?;
-            }
-        }
+        self.withdraw_overlaps(&b.design.id, &repository, &draft.paths)?;
         Ok(json!({"simulated_approval":b,"reviewed_scope":draft.scope,"paths":draft.paths}))
     }
 

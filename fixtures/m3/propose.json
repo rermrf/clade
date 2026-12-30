@@ -1,0 +1,11 @@
+{
+  "request_id": "propose-1",
+  "command": {
+    "op": "propose", "plan": {"id":"PLAN-9", "revision":1}, "previous":0,
+    "target": {
+      "base":"b1", "head":"h1", "pr":12, "path":"src/tasks/export.rs",
+      "environment":"preview", "risk":"当前页范围与全部筛选结果存在差异。",
+      "cost":"验证分页范围和私人字段，两项验收。"
+    }
+  }
+}

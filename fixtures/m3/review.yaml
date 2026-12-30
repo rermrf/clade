@@ -1,0 +1,9 @@
+api: clade/review-v1
+entry: assess
+rounds: 2
+steps:
+  assess: {kind: debate, clean: decide, disputed: escalate}
+  escalate: {kind: manual, resolve: decide, retry: assess, reject: denied}
+  decide: {kind: human, approve: accepted, reject: denied}
+  denied: {kind: rejected}
+  accepted: {kind: approved}

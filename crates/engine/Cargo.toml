@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+serde-saphyr = { version = "=3.2.0", default-features = false, features = ["deserialize"] }
 comrak = { version = "=1.4.0", default-features = false }
 serde.workspace = true
 

@@ -6,6 +6,7 @@ pub mod fixed;
 mod replay;
 pub mod sections;
 mod transition;
+pub mod workflow;
 
 pub use contract::*;
 pub use replay::{Decision, Intent, Outcome, Report, replay};

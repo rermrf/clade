@@ -39,6 +39,27 @@ fn input<T: DeserializeOwned + Serialize>(path: &OsStr) -> Result<T, Error> {
 
 fn execute(args: &[OsString]) -> Result<Value, Error> {
     match args {
+        [op] if op == "serve" => crate::web::serve(),
+        [op, account, role] if op == "invite" => {
+            let name = account
+                .to_str()
+                .ok_or_else(invalid)?
+                .to_owned()
+                .try_into()
+                .map_err(|_| invalid())?;
+            let role = serde_json::from_value(json!(role.to_str().ok_or_else(invalid)?))
+                .map_err(|_| invalid())?;
+            Store::connect()?.membership(name, Some(role))
+        }
+        [op, account] if op == "revoke" => {
+            let name = account
+                .to_str()
+                .ok_or_else(invalid)?
+                .to_owned()
+                .try_into()
+                .map_err(|_| invalid())?;
+            Store::connect()?.membership(name, None)
+        }
         [op, id] if op == "reindex" => {
             let request_id = id
                 .to_str()

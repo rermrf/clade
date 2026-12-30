@@ -2,6 +2,7 @@
 
 mod import;
 mod online;
+mod web;
 
 use clade_engine::{Log, LogError, SCHEMA, replay};
 use serde::Serialize;
@@ -96,7 +97,17 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|s| {
         matches!(
             s.to_str(),
-            Some("migrate" | "apply" | "query" | "work" | "import" | "reindex")
+            Some(
+                "migrate"
+                    | "apply"
+                    | "query"
+                    | "work"
+                    | "import"
+                    | "reindex"
+                    | "serve"
+                    | "invite"
+                    | "revoke"
+            )
         )
     }) {
         return online::run(&args);

@@ -180,6 +180,12 @@ impl Context<'_, '_> {
     pub fn mutate(&mut self, command: Mutation) -> Result<Value> {
         let amend = matches!(command, Mutation::Amend { .. });
         let document = match command {
+            Mutation::Workflow { base_rev, yaml } => return self.publish(base_rev, yaml),
+            Mutation::Propose {
+                plan,
+                previous,
+                target,
+            } => return self.propose(plan, previous, target),
             Mutation::Idea {
                 id,
                 body,
@@ -320,13 +326,29 @@ impl Context<'_, '_> {
                 plan
             }
             Mutation::Start {
+                approval,
                 run,
                 plan,
                 path,
                 base,
                 pr,
                 executor,
-            } => return self.start(run, plan, path, base, pr, executor),
+            } => {
+                let serial = self.check_permit(&plan, &path, &base, pr, approval)?;
+                let result = self.start(run.clone(), plan.clone(), path, base, pr, executor)?;
+                if let Some(serial) = serial {
+                    self.tx.execute(
+                        "INSERT INTO clade.run_cards VALUES ($1,$2,$3,$4)",
+                        &[
+                            &self.workspace.as_str(),
+                            &run.as_str(),
+                            &plan.id.as_str(),
+                            &serial,
+                        ],
+                    )?;
+                }
+                return Ok(result);
+            }
             Mutation::Reconcile { run } => return self.reconcile(run),
             Mutation::Reclaim { run } => return self.reclaim(run),
             other => return self.edit(other),

@@ -145,7 +145,8 @@ fn upgrade_backfills_m1_without_editing_history() {
         )
         .unwrap()
         .get(0);
-    assert_eq!(storage, 2); // M1's installation guard accepts only storage version 1.
+    assert_eq!(storage, 3); // M3 fences both older generations of online readers.
+    assert_eq!(installed["storage_version"], 3);
     assert!(
         db.execute("UPDATE clade.installation SET version=1", &[])
             .is_err()

@@ -14,6 +14,15 @@ pub struct Request {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mutation {
+    Workflow {
+        base_rev: u64,
+        yaml: String,
+    },
+    Propose {
+        plan: DocumentRef,
+        previous: u64,
+        target: ReviewTarget,
+    },
     Reindex {},
     /// Historical imports are notes, never workflow approvals.
     #[serde(skip_deserializing)]
@@ -84,6 +93,8 @@ pub enum Mutation {
         body: String,
     },
     Start {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval: Option<Permit>,
         run: RunId,
         plan: DocumentRef,
         path: String,
@@ -110,6 +121,9 @@ pub struct Draft {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    Review {
+        plan: DocumentId,
+    },
     Outline {
         document: DocumentRef,
     },
@@ -149,6 +163,26 @@ pub enum Query {
     Audit {
         after: u64,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewTarget {
+    pub base: CommitId,
+    pub head: CommitId,
+    pub environment: EventId,
+    pub pr: NonZeroU64,
+    pub path: String,
+    pub risk: String,
+    pub cost: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Permit {
+    pub serial: NonZeroU64,
+    pub head: CommitId,
+    pub environment: EventId,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
