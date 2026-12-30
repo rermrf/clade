@@ -1,130 +1,10 @@
 //! Run with tests/postgres/check.ps1 -M1. Each call starts a new CLI process.
 #![cfg(feature = "simulation")]
-use postgres::{Client, NoTls};
+mod support;
 use serde_json::{Value, json};
-use std::io::Write;
-use std::process::{Command, Stdio};
-use std::sync::Barrier;
-
-const IDEA: &str = include_str!("../fixtures/m1/idea.json");
-const DESIGN: &str = include_str!("../fixtures/m1/design.json");
-const PLAN: &str = include_str!("../fixtures/m1/plan.json");
-const START: &str = include_str!("../fixtures/m1/start.json");
+use support::*;
 const AMEND: &str = include_str!("../fixtures/m1/amend.json");
 const INSPECT: &str = include_str!("../fixtures/m1/inspect.json");
-
-fn parse(text: &str) -> Value {
-    serde_json::from_str(text).unwrap()
-}
-
-fn env(key: &str) -> String {
-    std::env::var(format!("CLADE_M1_TEST_{key}")).expect("use tests/postgres/check.ps1 -M1")
-}
-
-fn connect(db: &str) -> Client {
-    let mut client = Client::configure()
-        .host("127.0.0.1")
-        .port(env("PORT").parse().unwrap())
-        .user("clade_m0")
-        .password(env("PASSWORD"))
-        .dbname(db)
-        .connect(NoTls)
-        .unwrap();
-    let data: String = client.query_one("SHOW data_directory", &[]).unwrap().get(0);
-    assert_eq!(data.replace('\\', "/"), env("DATA").replace('\\', "/"));
-    assert!(data.replace('\\', "/").contains("/clade-pg-"));
-    client
-}
-
-#[derive(Clone, Copy)]
-struct Cli {
-    workspace: &'static str,
-    db: &'static str,
-    profile: &'static str,
-}
-
-impl Cli {
-    fn new(workspace: &'static str) -> Self {
-        let cli = Self {
-            workspace,
-            db: "postgres",
-            profile: "simulation",
-        };
-        connect("postgres");
-        let installation = cli.call(&["migrate"], None);
-        assert_eq!(installation["simulation"], true, "{installation}");
-        cli
-    }
-
-    fn call(&self, args: &[&str], input: Option<Value>) -> Value {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_clade"))
-            .env("CLADE_PROFILE", self.profile)
-            .env("CLADE_WORKSPACE", self.workspace)
-            .env("CLADE_PG_PORT", env("PORT"))
-            .env("CLADE_PG_PASSWORD", env("PASSWORD"))
-            .env("CLADE_PG_USER", "clade_m0")
-            .env("CLADE_PG_DATABASE", self.db)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if let Some(value) = input {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(value.to_string().as_bytes())
-                .unwrap();
-        }
-        let output = child.wait_with_output().unwrap();
-        let success = output.status.success();
-        let bytes = if success {
-            &output.stdout
-        } else {
-            &output.stderr
-        };
-        let message: Value = serde_json::from_slice(bytes).unwrap_or_else(|_| panic!("{output:?}"));
-        assert_eq!(message["schema"], "clade.m1.v1");
-        if success {
-            assert!(output.stderr.is_empty());
-            message["result"].clone()
-        } else {
-            assert_eq!(output.status.code(), Some(2));
-            assert!(output.stdout.is_empty());
-            message
-        }
-    }
-
-    fn apply(&self, v: Value) -> Value {
-        self.call(&["apply", "-"], Some(v))
-    }
-    fn query(&self, v: Value) -> Value {
-        self.call(&["query", "-"], Some(v))
-    }
-    fn work(&self, id: &str) -> Value {
-        self.call(&["work", id], None)
-    }
-    fn ok(&self, id: &str) -> Value {
-        let v = self.work(id);
-        assert!(
-            v.get("error").is_none() && v.get("idle").is_none(),
-            "{id}: {v}"
-        );
-        v
-    }
-    fn setup(&self) {
-        for text in [IDEA, DESIGN, PLAN] {
-            let result = self.apply(parse(text));
-            assert_eq!(result["document"]["revision"], 1, "{result}");
-        }
-        assert_eq!(self.ok("review")["simulated_approval"]["generation"], 1);
-        let result = self.apply(parse(START));
-        assert_eq!(result["status"], "ready", "{result}");
-    }
-}
-
 fn patch(base: u64, id: &str) -> Value {
     let mut input = parse(AMEND);
     input["request_id"] = json!(id);
@@ -316,21 +196,6 @@ fn formal_profile_cannot_run_an_approver_or_relabel_the_database() {
     );
     let request = json!({"request_id":"forged","command":{"op":"approve","id":"DES-35"}});
     assert_eq!(prod.apply(request)["error"], "invalid_input");
-}
-
-fn race<T: Send>(left: impl FnOnce() -> T + Send, right: impl FnOnce() -> T + Send) -> [T; 2] {
-    let barrier = Barrier::new(2);
-    std::thread::scope(|s| {
-        let a = s.spawn(|| {
-            barrier.wait();
-            left()
-        });
-        let b = s.spawn(|| {
-            barrier.wait();
-            right()
-        });
-        [a.join().unwrap(), b.join().unwrap()]
-    })
 }
 
 #[test]

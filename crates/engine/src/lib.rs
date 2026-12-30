@@ -4,6 +4,7 @@
 mod contract;
 pub mod fixed;
 mod replay;
+pub mod sections;
 mod transition;
 
 pub use contract::*;

@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+comrak = { version = "=1.4.0", default-features = false }
 serde.workspace = true
 
 [dev-dependencies]

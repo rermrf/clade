@@ -1,0 +1,10 @@
+{
+  "name": "clade-lance-bridge",
+  "private": true,
+  "dependencies": {
+    "@lancedb/lancedb": "0.40.0",
+    "@lancedb/lancedb-linux-x64-gnu": "0.40.0",
+    "@types/node": "22.18.0",
+    "apache-arrow": "18.1.0"
+  }
+}

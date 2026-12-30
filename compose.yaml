@@ -1,0 +1,30 @@
+name: clade-dev
+services:
+  postgres:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_USER: ${CLADE_PG_USER:-clade}
+      POSTGRES_DB: ${CLADE_PG_DATABASE:-clade}
+      POSTGRES_PASSWORD: ${CLADE_PG_PASSWORD:?Set CLADE_PG_PASSWORD for the local database}
+      POSTGRES_INITDB_ARGS: --no-locale --encoding=UTF8 --auth-host=scram-sha-256
+      PGDATA: /var/lib/postgresql/data/${COMPOSE_PROJECT_NAME}
+    ports:
+      - "127.0.0.1:${CLADE_PG_PORT:-55432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  lance:
+    profiles: [knowledge]
+    image: clade-lance:0.40.0-v1
+    build: ./infra/lance
+    pull_policy: never
+    network_mode: none
+    volumes:
+      - searchdata:/index
+volumes:
+  searchdata:
+  pgdata:

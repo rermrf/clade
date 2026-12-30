@@ -1,0 +1,14 @@
+[
+  ["zh", "章节重命名后评论怎样定位", "knowledge.md"],
+  ["zh", "事务发件箱如何恢复", "workflow.md"],
+  ["zh", "保留用户未提交的改动", "agents.md"],
+  ["en", "WebAuthn passkey", "execution.md"],
+  ["en", "PostgreSQL skip locked", "workflow.md"],
+  ["en", "CommonMark Setext", "evidence.md"],
+  ["id", "export_filtered_tasks", "knowledge.md"],
+  ["id", "exportFilteredTasks", "knowledge.md"],
+  ["id", "lease_busy", "m1.md"],
+  ["mixed", "工作树 worktree 恢复", "execution.md"],
+  ["mixed", "如何 replay 重复事件", "m0.md"],
+  ["mixed", "Review Agent 修复复核", "impl.md"]
+]

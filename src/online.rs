@@ -39,6 +39,20 @@ fn input<T: DeserializeOwned + Serialize>(path: &OsStr) -> Result<T, Error> {
 
 fn execute(args: &[OsString]) -> Result<Value, Error> {
     match args {
+        [op, id] if op == "reindex" => {
+            let request_id = id
+                .to_str()
+                .ok_or_else(invalid)?
+                .to_owned()
+                .try_into()
+                .map_err(|_| invalid())?;
+            Store::connect()?.apply(clade_store::Request {
+                request_id,
+                command: clade_store::Mutation::Reindex {},
+            })
+        }
+        [op, dir] if op == "import" => crate::import::run(dir, None),
+        [op, dir, id, digest] if op == "import" => crate::import::run(dir, Some((id, digest))),
         [op] if op == "migrate" => Store::connect()?.migrate(),
         [op, path] if op == "apply" => {
             let request = input(path)?;

@@ -1,4 +1,5 @@
 use clade_engine::fixed::{Binding, Scope};
+use clade_engine::sections::Kind;
 use clade_engine::{CommitId, DocumentId, DocumentRef, EventId, RepositoryId, RunId, SourceId};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
@@ -13,6 +14,46 @@ pub struct Request {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mutation {
+    Reindex {},
+    /// Historical imports are notes, never workflow approvals.
+    #[serde(skip_deserializing)]
+    Import {
+        files: Vec<SourceFile>,
+        digest: String,
+    },
+    Page {
+        id: DocumentId,
+        class: Kind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<RepositoryId>,
+        body: String,
+    },
+    Replace {
+        id: DocumentId,
+        base_rev: NonZeroU64,
+        body: String,
+        confirm_rewrite: bool,
+    },
+    PatchSection {
+        id: DocumentId,
+        base_rev: NonZeroU64,
+        sid: String,
+        body: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        confirm_rewrite: Option<bool>,
+    },
+    Restore {
+        id: DocumentId,
+        base_rev: NonZeroU64,
+        revision: NonZeroU64,
+    },
+    Comment {
+        document: DocumentRef,
+        sid: String,
+        offset: usize,
+        quote: String,
+        message: String,
+    },
     Idea {
         id: DocumentId,
         body: String,
@@ -69,6 +110,29 @@ pub struct Draft {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    Outline {
+        document: DocumentRef,
+    },
+    Read {
+        document: DocumentRef,
+        sid: String,
+    },
+    Export {
+        document: DocumentRef,
+    },
+    Comments {
+        id: DocumentId,
+        after: u64,
+    },
+    Lineage {
+        document: DocumentRef,
+    },
+    Search {
+        term: String,
+        mode: SearchMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<PathContext>,
+    },
     Ideas {
         term: String,
     },
@@ -90,6 +154,13 @@ pub enum Query {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Content {
+    Page {
+        class: Kind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<RepositoryId>,
+        origin: Option<String>,
+        body: String,
+    },
     Idea {
         body: String,
         origin: String,
@@ -139,4 +210,36 @@ pub(crate) enum Task {
     Check {
         run: RunId,
     },
+}
+
+#[derive(Debug, Serialize)]
+pub struct SourceFile {
+    pub path: String,
+    pub body: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchMode {
+    Text,
+    Vector,
+    Hybrid,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PathContext {
+    pub repository: RepositoryId,
+    pub path: String,
+}
+
+impl Content {
+    pub fn body(&self) -> &str {
+        match self {
+            Content::Design { draft, .. } => &draft.body,
+            Content::Plan { body, .. }
+            | Content::Idea { body, .. }
+            | Content::Page { body, .. } => body,
+        }
+    }
 }

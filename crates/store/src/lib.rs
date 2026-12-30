@@ -2,8 +2,13 @@
 #![forbid(unsafe_code)]
 
 mod documents;
+mod import;
+mod knowledge;
+mod lance;
 mod model;
+mod ranking;
 mod runs;
+mod search;
 #[cfg(feature = "simulation")]
 mod simulation;
 
@@ -14,7 +19,7 @@ use serde_json::{Value, json};
 use std::{env, time::Duration};
 
 use model::Task;
-pub use model::{Mutation, Query, Request};
+pub use model::{Mutation, Query, Request, SourceFile};
 
 #[derive(Debug)]
 pub enum Error {
@@ -95,25 +100,39 @@ fn profile() -> Result<bool> {
     }
 }
 
-fn check_installation(tx: &mut Transaction<'_>, simulation: bool) -> Result<()> {
+fn check_installation(tx: &mut Transaction<'_>, simulation: bool, migrating: bool) -> Result<i32> {
     let row = tx.query_one(
         "SELECT version, simulation FROM clade.installation WHERE singleton",
         &[],
     )?;
-    if row.get::<_, i32>(0) != 1 || row.get::<_, bool>(1) != simulation {
+    let storage = row.get::<_, i32>(0);
+    if !(storage == 2 || (migrating && storage == 1)) || row.get::<_, bool>(1) != simulation {
         return Err(Error::ProfileMismatch);
     }
-    Ok(())
+    Ok(storage)
 }
 
 fn lock_workspace(tx: &mut Transaction<'_>, ws: &str, simulation: bool) -> Result<()> {
-    check_installation(tx, simulation)?;
+    check_installation(tx, simulation, false)?;
+    lock_owner(tx, ws)
+}
+
+fn lock_owner(tx: &mut Transaction<'_>, ws: &str) -> Result<()> {
     // Serialise all authority changes, including the introduction of a rule
     // that an older run did not know existed. Never hold across provider I/O.
     if tx.query_opt("SELECT 1 FROM clade.workspaces WHERE workspace=$1 AND owner_name=current_user FOR UPDATE", &[&ws])?.is_none() {
         return Err(Error::Unauthorized);
     }
     Ok(())
+}
+
+fn has_holds(tx: &mut Transaction<'_>, ws: &str) -> Result<bool> {
+    Ok(tx
+        .query_opt(
+            "SELECT 1 FROM clade.repository_holds WHERE workspace=$1 LIMIT 1",
+            &[&ws],
+        )?
+        .is_some())
 }
 
 impl Store {
@@ -168,20 +187,34 @@ impl Store {
                 tx.batch_execute(include_str!("../migrations/simulation.sql"))?;
             }
         }
-        check_installation(&mut tx, self.simulation)?;
+        let storage = check_installation(&mut tx, self.simulation, true)?;
         let ws = self.workspace.as_str();
         tx.execute(
             "INSERT INTO clade.workspaces(workspace) VALUES ($1) ON CONFLICT DO NOTHING",
             &[&ws],
         )?;
-        lock_workspace(&mut tx, ws, self.simulation)?;
+        lock_owner(&mut tx, ws)?;
+        if storage == 1 {
+            knowledge::migrate(&mut tx)?;
+        }
+        check_installation(&mut tx, self.simulation, false)?;
         tx.commit()?;
-        Ok(json!({"version":1, "simulation":self.simulation, "workspace":ws}))
+        Ok(
+            json!({"version":1, "knowledge_version":2, "simulation":self.simulation, "workspace":ws}),
+        )
     }
 
     pub fn query(&mut self, query: Query) -> Result<Value> {
         if contains_nul(&json!(query)) {
             return refuse("invalid_input");
+        }
+        if let Query::Search {
+            term,
+            mode,
+            context,
+        } = query
+        {
+            return self.search(term, mode, context);
         }
         let mut tx = Self::transaction(&mut self.client)?;
         let ws = self.workspace.as_str();
@@ -191,7 +224,17 @@ impl Store {
             workspace: &self.workspace,
             request: "",
         };
+        // Mixed-resource projections cannot be redacted reliably in this milestone.
+        if matches!(query, Query::Audit { .. } | Query::Inspect { .. }) && has_holds(ctx.tx, ws)? {
+            return Err(Error::Unauthorized);
+        }
         let result = match query {
+            Query::Outline { document } => ctx.read(document, None)?,
+            Query::Read { document, sid } => ctx.read(document, Some(sid))?,
+            Query::Export { document } => ctx.export(document)?,
+            Query::Comments { id, after } => ctx.comments(id, after)?,
+            Query::Lineage { document } => ctx.lineage(document)?,
+            Query::Search { .. } => return Err(Error::CorruptData),
             Query::Ideas { term } => ctx.ideas(&term)?,
             Query::Show { document } => ctx.show(&document)?,
             Query::Context { repository, path } => json!({"rules":ctx.rules(&repository,&path)?}),
@@ -220,17 +263,44 @@ impl Store {
     }
 
     fn write(&mut self, id: EventId, command: Option<Mutation>) -> Result<Value> {
+        let build = if matches!(command, Some(Mutation::Reindex {})) {
+            match self.prepare_index(id.as_str()) {
+                Ok(build) => build.map(Ok),
+                Err(e @ Error::Refused(_)) => Some(Err(e)),
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
         let mut tx = Self::transaction(&mut self.client)?;
         let ws = self.workspace.as_str();
         let request = id.as_str();
         lock_workspace(&mut tx, ws, self.simulation)?;
-        let payload = json!(command);
+        // No cached write, review or delivery may bypass a repository hold.
+        let limited = has_holds(&mut tx, ws)?;
+        if limited && !matches!(command, Some(Mutation::Reindex {})) {
+            return Err(Error::Unauthorized);
+        }
+        // A changed file after preview must not end up in the inbox or audit
+        // (including on a refused confirmation). Only store its fingerprint.
+        let payload = match &command {
+            Some(Mutation::Import { files, digest }) => {
+                let bytes = serde_json::to_vec(files).map_err(|_| Error::CorruptData)?;
+                json!({"op":"import", "digest":digest, "input_sha256":knowledge::hash(&bytes)})
+            }
+            _ => json!(command),
+        };
         if let Some(row) = tx.query_opt(
-            "SELECT payload,result FROM clade.inbox WHERE workspace=$1 AND request_id=$2",
+            "SELECT payload,result,i.access_epoch=w.access_epoch FROM clade.inbox i
+             JOIN clade.workspaces w USING(workspace) WHERE workspace=$1 AND request_id=$2",
             &[&ws, &request],
         )? {
             if row.get::<_, Value>(0) == payload {
-                return Ok(row.get(1));
+                let original: Value = row.get(1);
+                if limited && !row.get::<_, bool>(2) {
+                    return Err(Error::Unauthorized);
+                }
+                return Ok(original);
             }
             let result = json!({"error":"request_id_conflict"});
             audit(&mut tx, ws, request, &json!({"conflict":payload}), &result)?;
@@ -247,7 +317,9 @@ impl Store {
             workspace: &self.workspace,
             request,
         };
-        let outcome = if let Some(input) = command {
+        let outcome = if let Some(build) = build {
+            build.and_then(|b| ctx.activate(b))
+        } else if let Some(input) = command {
             ctx.mutate(input)
         } else {
             let row = ctx.tx.query_opt("SELECT id,task,cause FROM clade.outbox WHERE workspace=$1 AND result IS NULL ORDER BY id LIMIT 1 FOR UPDATE", &[&ws])?;
@@ -288,7 +360,8 @@ impl Store {
             )?;
         }
         tx.execute(
-            "INSERT INTO clade.inbox VALUES ($1,$2,$3,$4)",
+            "INSERT INTO clade.inbox(workspace,request_id,payload,result,access_epoch)
+             SELECT workspace,$2,$3,$4,access_epoch FROM clade.workspaces WHERE workspace=$1",
             &[&ws, &request, &payload, &result],
         )?;
         audit(&mut tx, ws, request, &event, &result)?;

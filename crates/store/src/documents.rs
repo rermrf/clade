@@ -53,7 +53,7 @@ impl Context<'_, '_> {
             .tx
             .query_opt(
                 "SELECT snapshot,parent,head,effective,generation FROM clade.revisions
-             JOIN clade.documents USING(workspace,doc) WHERE workspace=$1 AND doc=$2 AND rev=$3",
+             JOIN clade.visible_documents USING(workspace,doc) WHERE workspace=$1 AND doc=$2 AND rev=$3",
                 &[
                     &self.workspace.as_str(),
                     &doc.id.as_str(),
@@ -67,9 +67,9 @@ impl Context<'_, '_> {
         )
     }
 
-    fn head(&mut self, id: &DocumentId) -> Result<Option<Head>> {
+    pub(crate) fn head(&mut self, id: &DocumentId) -> Result<Option<Head>> {
         let Some(row) = self.tx.query_opt(
-            "SELECT head,effective,generation,snapshot FROM clade.documents
+            "SELECT head,effective,generation,snapshot FROM clade.visible_documents
              JOIN clade.revisions USING(workspace,doc) WHERE workspace=$1 AND doc=$2 AND head=rev",
             &[&self.workspace.as_str(), &id.as_str()],
         )?
@@ -96,7 +96,7 @@ impl Context<'_, '_> {
     }
 
     // The workspace row is locked before this comparison, through commit.
-    fn compare(&mut self, id: &DocumentId, base: u64) -> Result<Option<Head>> {
+    pub(crate) fn compare(&mut self, id: &DocumentId, base: u64) -> Result<Option<Head>> {
         let current = self.head(id)?;
         let head = current.as_ref().map_or(0, |h| h.reference.revision.0.get());
         if head != base {
@@ -130,12 +130,24 @@ impl Context<'_, '_> {
         Ok(current)
     }
 
-    fn append(
+    pub(crate) fn append(
         &mut self,
         id: DocumentId,
         base: u64,
         generation: NonZeroU64,
         content: Content,
+    ) -> Result<DocumentRef> {
+        self.append_with(id, base, generation, content, None, None)
+    }
+
+    pub(crate) fn append_with(
+        &mut self,
+        id: DocumentId,
+        base: u64,
+        generation: NonZeroU64,
+        content: Content,
+        explicit: Option<&str>,
+        restored: Option<i64>,
     ) -> Result<DocumentRef> {
         let ws = self.workspace.as_str();
         let rev = sql_number(base)?.checked_add(1).ok_or(Error::CorruptData)?;
@@ -158,6 +170,7 @@ impl Context<'_, '_> {
                 &json!(content),
             ],
         )?;
+        crate::knowledge::record(self.tx, ws, id.as_str(), rev, &content, explicit, restored)?;
         Ok(DocumentRef {
             id,
             revision: Revision(positive(rev)?),
@@ -316,6 +329,7 @@ impl Context<'_, '_> {
             } => return self.start(run, plan, path, base, pr, executor),
             Mutation::Reconcile { run } => return self.reconcile(run),
             Mutation::Reclaim { run } => return self.reclaim(run),
+            other => return self.edit(other),
         };
         Ok(json!({"document":document}))
     }
@@ -324,9 +338,19 @@ impl Context<'_, '_> {
         if !valid_path(path) {
             return refuse("invalid_path");
         }
+        if self
+            .tx
+            .query_opt(
+                "SELECT 1 FROM clade.repository_holds WHERE workspace=$1 AND repository=$2",
+                &[&self.workspace.as_str(), &repository.as_str()],
+            )?
+            .is_some()
+        {
+            return Err(Error::Unauthorized);
+        }
         let mut rules = Vec::new();
         let rows = self.tx.query(
-            "SELECT doc,head,effective,generation,snapshot FROM clade.documents
+            "SELECT doc,head,effective,generation,snapshot FROM clade.visible_documents
              JOIN clade.revisions USING(workspace,doc) WHERE workspace=$1 AND rev=effective
              AND snapshot->>'kind'='design' AND snapshot->>'repository'=$2 ORDER BY doc",
             &[&self.workspace.as_str(), &repository.as_str()],

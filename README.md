@@ -1,6 +1,6 @@
 # Clade
 
-Clade 是一个 Rust 2024 workspace。当前实现 [RFC](docs/Clade-Rust-RFC.md) 的 **M1 首条完整路径**：在 PostgreSQL 中记录需求、设计修订、计划、审批依据、运行与审计，使用假执行器走到模拟合并回执。M0 离线重放仍可独立运行。阶段记录见[实施计划](docs/changes/clade/plan.md)。
+Clade 是一个 Rust 2024 workspace。当前实现 [RFC](docs/Clade-Rust-RFC.md) 的 **M2 知识库与迁移**：PostgreSQL 保存修订、章节和评论；本机 LanceDB 提供可重建的混合检索。保留 M1 模拟合并和 M0 离线重放。阶段记录见[实施计划](docs/changes/clade/plan.md)。
 
 ## 运行
 
@@ -29,19 +29,43 @@ cargo run --quiet --locked -- replay fixtures/m0/csv-r8.json --delay 1 10
 
 ## M1：从需求到模拟合并
 
-最快验证方法是使用一次性 PostgreSQL 17 实例。Windows 下在项目根目录运行（替换为本地工具目录，含 `bin\initdb.exe` 和 `bin\pg_ctl.exe`）：
+开发和测试所需的中间件通过 **Docker Compose** 启动。M1 和 M2 文档操作需要 PostgreSQL，使用 [compose.yaml](compose.yaml) 中的 `postgres:17.12-bookworm`。宿主机不用安装 PostgreSQL。请先启动支持 Linux 容器的本地 Docker 引擎，确保 `docker compose` 支持 `up --wait`。无参数启动、M0 离线重放和普通 `cargo test` 不需要 Docker。
+
+**只跑验收**：在项目根目录执行下列命令，脚本会自动创建临时数据库、运行 [M1 集成测试](tests/postgres_m1.rs) 并清理，不用预先启动开发库或配置密码。
 
 ```powershell
-powershell -NoProfile -File tests\postgres\check.ps1 -PgRoot 'C:\tools\postgresql-17' -M1
+powershell -NoProfile -File tests\postgres\check.ps1 -M1
 ```
 
-脚本初始化独立临时集群，运行 [M1 集成测试](tests/postgres_m1.rs) 并关停清理，不需要现有数据库或账号。`-M1` 不要求安装 `isolationtester`。手动体验请看 [M1 配置、JSON 命令与逐步示例](fixtures/m1/README.md)。
+**手动体验**：在同一个 PowerShell 窗口设置开发库连接参数和本地专用密码，启动数据库后按 [M1 示例](fixtures/m1/README.md) 执行 `migrate` 和后续操作。
+
+```powershell
+$env:CLADE_PG_USER = 'clade'
+$env:CLADE_PG_DATABASE = 'clade'
+$env:CLADE_PG_PORT = '55432'
+$env:CLADE_PG_PASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'Local PostgreSQL password' -AsSecureString)).Password
+docker compose up --wait --wait-timeout 60 postgres
+```
+
+默认只发布到 `127.0.0.1:55432`。端口冲突时先修改 `CLADE_PG_PORT` 再启动。用完在同一窗口运行 `docker compose down`，保留开发数据卷；再次启动使用首次初始化的账号和密码。不要加 `--volumes`，否则会删除数据。开发库只用于本机模拟，凭据不要写进仓库。
 
 `clade migrate` 初始化专用数据库和工作区；`apply` 提交带请求 ID 的变更；`query` 读取历史、路径规则、运行与审计；`work` 仅在模拟安装中推进一个发件箱任务。**没有命令行批准接口**。默认构建不包含模拟审批器；即使启用 `simulation` 构建特性，正式配置和正式数据库也不能使用它。此阶段不连接真实代码托管、CI、Agent 或审批服务。
 
+## M2：知识库与迁移
+
+本机 Linux **amd64** Docker 引擎和 Buildx 就绪后，在项目根目录运行：
+
+```powershell
+powershell -NoProfile -File tests\postgres\check.ps1 -M2
+```
+
+脚本构建锁定的 LanceDB SDK 镜像，启动隔离 PostgreSQL 和无网络的 Lance 容器，执行 [M2 用例及三路评测](tests/postgres_m2.rs)，退出时移除本次容器、网络和卷。首次构建需联网拉取公开依赖。开发库与测试库始终分离。
+
+已有 M1 数据库请先停写备份，使用相同配置执行 `clade migrate` 回填历史。参见 [M2 指南](fixtures/m2/README.md)：模板预演与确认、章节编辑和评论、仓库隔离、检索重建、降级及回退。没有 Lance 时仍可读写文档并按路径、原文查询。无需宿主机安装 Node、LanceDB 或 PostgreSQL。
+
 ## 开发检查
 
-格式和静态检查分别需要 rustfmt 和 Clippy。默认成员为 CLI、纯引擎与 `clade-store`。共用 `serde` / `serde_json`，引擎不依赖时钟、网络或数据库。M1 使用 `postgres` 0.19 的同步事务和 JSONB 支持，避免通过 shell 拼接 SQL，也不要求单命令 CLI 自行管理 SQLx 异步池。代价是传递引入 Tokio 与 PostgreSQL 协议依赖，当前每次调用建立一个连接；升级 `Cargo.lock` 后应重跑两个数据库套件。
+格式和静态检查分别需要 rustfmt 和 Clippy。默认成员为 CLI、纯引擎与 `clade-store`。共用 `serde` / `serde_json`，引擎不依赖时钟、网络或数据库。M1 使用 `postgres` 0.19 的同步事务和 JSONB 支持，避免通过 shell 拼接 SQL，也不要求单命令 CLI 自行管理 SQLx 异步池。代价是传递引入 Tokio 与 PostgreSQL 协议依赖，当前每次调用建立一个连接；升级 `Cargo.lock` 后应重跑数据库套件。
 
 ```sh
 cargo fmt --check
@@ -52,13 +76,13 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features --locked
 ```
 
-`cargo test` 覆盖纯引擎、假提供方与真实 CLI 进程。**两个 PostgreSQL 套件另行运行**：开启所有特性时显示为 `ignored` 的数据库用例由上面的 `-M1` 命令显式执行。M0 的两会话交错试验仍需 PostgreSQL 17 完整工具目录（另含 `lib\pgxs\src\test\isolation\isolationtester.exe`）。两个脚本入口均应在未设置 `PGPASSWORD` 的独立 PowerShell 进程执行：
+`cargo test` 覆盖纯引擎、假提供方与真实 CLI 进程。**数据库套件另行运行**：开启所有特性时显示为 `ignored` 的数据库用例由 `-M1` 和 `-M2` 分别执行。M0 的两会话交错试验使用容器内的 `isolationtester`：
 
 ```powershell
-powershell -NoProfile -File tests\postgres\check.ps1 -PgRoot 'C:\tools\postgresql-17'
+powershell -NoProfile -File tests\postgres\check.ps1
 ```
 
-[脚本](tests/postgres/check.ps1) 用随机口令和本机回环端口创建一次性集群，隔离测试客户端继承的 `PG*` 配置，运行[交错试验](tests/postgres/advance.spec)，逐行核对[预期轨迹](tests/postgres/advance.out)，最后关停并清理临时目录。不要对现有数据库执行该试验。出现 `PASS` 且进程返回 0 才算通过。普通客户端安装若缺少隔离测试工具，请使用含该工具的完整构建。
+[脚本](tests/postgres/check.ps1) 为每次测试分配独立 Compose 项目、随机密码和回环端口，不复用开发库。M0 逐行核对[交错试验](tests/postgres/advance.spec)的[预期轨迹](tests/postgres/advance.out)，出现 `PASS` 且进程返回 0 才算通过。各套测试结束时均移除本次的容器、网络和临时卷。升级镜像时请复验三套测试，特别是 `isolationtester` 路径。
 
 ## 项目协作
 

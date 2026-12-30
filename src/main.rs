@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod import;
 mod online;
 
 use clade_engine::{Log, LogError, SCHEMA, replay};
@@ -92,10 +93,12 @@ fn run(args: &[OsString]) -> Result<String, Error> {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args
-        .first()
-        .is_some_and(|s| matches!(s.to_str(), Some("migrate" | "apply" | "query" | "work")))
-    {
+    if args.first().is_some_and(|s| {
+        matches!(
+            s.to_str(),
+            Some("migrate" | "apply" | "query" | "work" | "import" | "reindex")
+        )
+    }) {
         return online::run(&args);
     }
     match run(&args) {

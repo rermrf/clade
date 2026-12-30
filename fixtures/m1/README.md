@@ -4,7 +4,7 @@
 
 ## 环境与隔离
 
-在当前进程设置 `CLADE_PG_USER`、`CLADE_PG_PASSWORD`、`CLADE_PG_DATABASE`、`CLADE_PG_PORT`，地址固定 `127.0.0.1`。从本地受控环境提供密码，勿把凭据放在命令行、请求、日志或仓库里。首次 `migrate` 需要在该库建 schema 的权限。`CLADE_WORKSPACE` 是本次工作区 ID，选择新工作区后重新 `migrate` 可注册。
+先按[根目录 README](../../README.md) 用 Docker Compose 启动开发库，在同一个 PowerShell 窗口继续。CLI 读取 `CLADE_PG_USER`、`CLADE_PG_PASSWORD`、`CLADE_PG_DATABASE`、`CLADE_PG_PORT`，地址固定 `127.0.0.1`。勿把凭据放在命令行、请求、日志或仓库里。首次 `migrate` 需要在该库建 schema 的权限。`CLADE_WORKSPACE` 是本次工作区 ID，选择新工作区后重新 `migrate` 可注册。
 
 | 构建 | `CLADE_PROFILE` | 数据库首次安装 | 行为 |
 |---|---|---|---|
