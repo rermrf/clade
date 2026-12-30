@@ -1,0 +1,4 @@
+{
+  "repository":"tasks", "pool":"A", "tool":"codex", "mode":"review",
+  "platform":"linux-amd64", "model":"clade-local"
+}

@@ -14,6 +14,20 @@ pub struct Request {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Mutation {
+    Schedule {
+        run: RunId,
+        capability: clade_engine::device::Capability,
+        budget_seconds: u32,
+        attempts: u8,
+    },
+    Control {
+        run: RunId,
+        epoch: i64,
+        action: clade_engine::device::Control,
+    },
+    DisableDevice {
+        device: SourceId,
+    },
     Workflow {
         base_rev: u64,
         yaml: String,
@@ -121,6 +135,13 @@ pub struct Draft {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    Devices {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<SourceId>,
+    },
+    Execution {
+        run: RunId,
+    },
     Review {
         plan: DocumentId,
     },

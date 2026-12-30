@@ -1,0 +1,21 @@
+[package]
+name = "clade-runner"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "clade-agentd"
+path = "src/main.rs"
+
+[dependencies]
+clade-engine = { path = "../engine" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+uuid = {version = "1", features = ["v4"]}
+ureq = {version = "3.2", default-features = false, features = ["json"]}
+tokio = { version="1", features=["rt-multi-thread","process","time","io-util","macros","sync","signal"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::num::NonZeroU64;
 
 pub const SCHEMA: &str = "clade.replay.v1";
+pub const NETWORK_SCHEMA: &str = "clade.replay.v2";
 
 // Identity is exact: reject whitespace and ambiguous delimiters instead of
 // normalising different external identifiers to the same key.
@@ -93,6 +94,14 @@ pub struct Target {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
+    Renew {
+        attempt: AttemptId,
+        epoch: NonZeroU64,
+        until: u64,
+    },
+    Release {
+        epoch: NonZeroU64,
+    },
     Claim {
         attempt: AttemptId,
         epoch: NonZeroU64,
@@ -156,7 +165,15 @@ pub enum LogError {
 impl Log {
     pub fn validate(&self) -> Result<(), LogError> {
         let m = &self.manifest;
-        if self.schema != SCHEMA || (m.definition, m.engine, m.policy) != (1, 1, 1) {
+        let legacy = self.schema == SCHEMA
+            && m.engine == 1
+            && !self
+                .events
+                .iter()
+                .any(|e| matches!(e.event, Event::Renew { .. } | Event::Release { .. }));
+        if !(legacy || self.schema == NETWORK_SCHEMA && m.engine == 2)
+            || (m.definition, m.policy) != (1, 1)
+        {
             return Err(LogError::UnsupportedVersion);
         }
         if m.design.id == m.plan.id {

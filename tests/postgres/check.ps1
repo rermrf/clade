@@ -1,7 +1,7 @@
 # All suites run in a disposable Compose project, never in the dev database.
 [CmdletBinding()]
-param([switch]$M1, [switch]$M2, [switch]$M3)
-if (($M1 -and $M2) -or ($M3 -and ($M1 -or $M2))) { throw 'Select one milestone' }
+param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4)
+if (@($M1,$M2,$M3,$M4 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
 $ErrorActionPreference = 'Stop'
 $name = 'clade-pg-' + [guid]::NewGuid().ToString('N')
 $context = docker context show
@@ -22,10 +22,15 @@ $settings = @{
     CLADE_PG_PASSWORD = $password
     CLADE_PG_PORT = $port
 }
-if ($M1 -or $M2 -or $M3) {
+if ($M1 -or $M2 -or $M3 -or $M4) {
     $settings.CLADE_M1_TEST_PORT = $port
     $settings.CLADE_M1_TEST_PASSWORD = $password
     $settings.CLADE_M1_TEST_DATA = "/var/lib/postgresql/data/$name"
+}
+if ($M4) {
+    $compose += @('--profile','execution-test')
+    $settings.CLADE_DOCKER_ENDPOINT=$endpoint
+    $settings.CLADE_MODEL_NETWORK=''
 }
 if ($M2) {
     $compose += @('--profile', 'knowledge')
@@ -41,6 +46,11 @@ try {
         [Environment]::SetEnvironmentVariable($key, $settings[$key])
     }
     $services = @('postgres')
+    if ($M4) {
+        docker --context $context build --load -t clade-executor:0.180.0 ./infra/runner
+        if ($LASTEXITCODE) { throw 'Executor build failed' }
+        $services += 'model'
+    }
     if ($M2) {
         docker --context $context build --load -t clade-lance:0.40.0-v1 ./infra/lance
         if ($LASTEXITCODE) { throw 'Cannot build Lance SDK' }
@@ -48,6 +58,18 @@ try {
     }
     docker @compose up --no-build --wait --wait-timeout 60 @services
     if ($LASTEXITCODE) { throw 'PostgreSQL container failed to start' }
+
+    if ($M4) {
+        $env:CLADE_MODEL_NETWORK=docker --host $endpoint network inspect --format '{{.Id}}' "${name}_execution"
+        if ($LASTEXITCODE -or $env:CLADE_MODEL_NETWORK -notmatch '^[a-f0-9]{64}$') { throw 'Missing isolated test network' }
+        cargo build --locked --target-dir target/m1-integration -p clade-runner
+        if ($LASTEXITCODE) { throw 'Runner build failed' }
+        cargo test --locked --target-dir target/m1-integration -p clade-runner --lib -- --ignored --nocapture --test-threads=1
+        if ($LASTEXITCODE) { throw 'Executor isolation failed' }
+        cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m4 -- --ignored --nocapture --test-threads=1
+        if ($LASTEXITCODE) { throw 'M4 integration failed' }
+        return
+    }
 
     if ($M3) {
         cargo test --locked --target-dir target/m1-integration --test postgres_m3 -- --ignored --nocapture --test-threads=1

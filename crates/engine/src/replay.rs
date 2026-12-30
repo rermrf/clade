@@ -48,7 +48,11 @@ fn same_event(first: &Delivery, delivery: &Delivery) -> bool {
 pub fn replay(log: &Log) -> Result<Report, LogError> {
     log.validate()?;
     let mut report = Report {
-        schema: SCHEMA,
+        schema: if log.schema == SCHEMA {
+            SCHEMA
+        } else {
+            crate::NETWORK_SCHEMA
+        },
         manifest: log.manifest.clone(),
         seq: 0,
         state: Phase::Ready,
@@ -58,6 +62,7 @@ pub fn replay(log: &Log) -> Result<Report, LogError> {
     };
     // Workspace and run are fixed for this whole log. No write/dispatch path.
     let mut inbox = BTreeMap::new();
+    let mut prior_claim = None;
     for (index, d) in log.events.iter().enumerate() {
         let outcome = match inbox.entry((&d.source, &d.id)) {
             Entry::Occupied(first) => {
@@ -70,7 +75,19 @@ pub fn replay(log: &Log) -> Result<Report, LogError> {
             }
             Entry::Vacant(entry) => {
                 entry.insert(index);
-                match crate::transition::advance(&log.manifest, &report.state, report.seq, d) {
+                let transition =
+                    crate::transition::advance(&log.manifest, &report.state, report.seq, d);
+                let transition = transition.and_then(|accepted| {
+                    if let crate::Event::Claim { attempt, epoch, .. } = d.event {
+                        if prior_claim.is_some_and(|(old, fence)| attempt <= old || epoch <= fence)
+                        {
+                            return Err(Refusal::StaleAttempt);
+                        }
+                        prior_claim = Some((attempt, epoch));
+                    }
+                    Ok(accepted)
+                });
+                match transition {
                     Ok((state, command)) => {
                         report.seq += 1;
                         report.state = state;

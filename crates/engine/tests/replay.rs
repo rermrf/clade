@@ -18,6 +18,23 @@ fn prefix(len: usize) -> Log {
     log
 }
 
+#[test]
+fn released_network_attempt_still_fences_old_epochs() {
+    let mut log = prefix(1);
+    log.schema = clade_engine::NETWORK_SCHEMA.into();
+    log.manifest.engine = 2;
+    let mut second = log.events[0].clone();
+    let Event::Claim { epoch, .. } = second.event else {
+        panic!("claim expected")
+    };
+    let mut release = cancel(second.at, 1);
+    release.event = Event::Release { epoch };
+    log.events.push(release);
+    second.id = "repeated".to_string().try_into().unwrap();
+    second.expected_seq = 2;
+    assert_refused(&log, second, Refusal::StaleAttempt);
+}
+
 fn cancel(at: u64, seq: u64) -> Delivery {
     Delivery {
         at,

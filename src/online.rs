@@ -39,6 +39,16 @@ fn input<T: DeserializeOwned + Serialize>(path: &OsStr) -> Result<T, Error> {
 
 fn execute(args: &[OsString]) -> Result<Value, Error> {
     match args {
+        [op, id, path] if op == "device-add" => {
+            let device = id
+                .to_str()
+                .ok_or_else(invalid)?
+                .to_owned()
+                .try_into()
+                .map_err(|_| invalid())?;
+            let cap = input(path)?;
+            Store::connect()?.add_device(device, cap)
+        }
         [op] if op == "serve" => crate::web::serve(),
         [op, account, role] if op == "invite" => {
             let name = account

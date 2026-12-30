@@ -1,0 +1,4 @@
+{
+  "repository":"tasks", "pool":"A", "tool":"prettier", "mode":"edit",
+  "platform":"linux-amd64", "model":"prettier-3.6.2"
+}

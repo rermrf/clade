@@ -185,6 +185,9 @@ impl Context<'_, '_> {
 
     pub fn reclaim(&mut self, run: RunId) -> Result<Value> {
         let snapshot = self.load(&run)?;
+        if snapshot.log.schema == clade_engine::NETWORK_SCHEMA {
+            return refuse("use_device_control");
+        }
         self.check_run_card(&run, &snapshot.log.manifest.plan.id)?;
         self.authorized(&snapshot.binding(), &snapshot.path)?;
         let Phase::Leased { until, .. } = report(&snapshot)?.state else {
@@ -262,11 +265,15 @@ impl Context<'_, '_> {
             RoleId::Coordinator => "controller",
         };
         let expected_seq = report(run)?.seq;
-        let id: EventId = self
-            .request
-            .to_owned()
-            .try_into()
-            .map_err(|_| Error::CorruptData)?;
+        let key = if run.log.schema == clade_engine::NETWORK_SCHEMA {
+            format!(
+                "net-{expected_seq}-{}",
+                crate::knowledge::hash(self.request.as_bytes())
+            )
+        } else {
+            self.request.to_owned()
+        };
+        let id: EventId = key.try_into().map_err(|_| Error::CorruptData)?;
         let at = self.now()?;
         let delivery = Delivery {
             at,
@@ -284,6 +291,11 @@ impl Context<'_, '_> {
         match next.decisions.last().map(|d| d.outcome) {
             Some(Outcome::Accepted) => {
                 self.save(run)?;
+                if run.log.schema == clade_engine::NETWORK_SCHEMA
+                    && matches!(next.state, Phase::Stopped { .. })
+                {
+                    self.stop_job(run.id())?;
+                }
                 Ok(next)
             }
             Some(Outcome::Rejected(reason)) => Err(Error::Refused(json!({"error":reason}))),

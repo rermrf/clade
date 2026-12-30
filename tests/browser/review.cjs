@@ -87,8 +87,8 @@ async function layout(p,name) {
 }
 
 async function main() {
-  assert.equal(run(['migrate']).storage_version,3);
-  assert.equal(run(['migrate']).storage_version,3);
+  assert.equal(run(['migrate']).storage_version,4);
+  assert.equal(run(['migrate']).storage_version,4);
   run(['approve','PLAN-9'],undefined,'usage');
   const service=spawn(cli,['serve'],{stdio:['ignore','ignore','pipe'],windowsHide:true});
   let browser;
@@ -268,4 +268,5 @@ async function main() {
     await browser?.close();
   }
 }
-main().catch(e=>{console.error(e);process.exitCode=1;});
+if(require.main===module) main().catch(e=>{console.error(e);process.exitCode=1;});
+module.exports={enroll,authorize,post,run,fixture,write,publish,source};

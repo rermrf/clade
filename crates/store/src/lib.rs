@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod approvals;
+mod devices;
 mod documents;
 pub mod identity;
 mod import;
@@ -108,7 +109,7 @@ fn check_installation(tx: &mut Transaction<'_>, simulation: bool, migrating: boo
         &[],
     )?;
     let storage = row.get::<_, i32>(0);
-    if !(storage == 3 || (migrating && matches!(storage, 1 | 2)))
+    if !(storage == 4 || (migrating && matches!(storage, 1..=3)))
         || row.get::<_, bool>(1) != simulation
     {
         return Err(Error::ProfileMismatch);
@@ -204,10 +205,13 @@ impl Store {
         if storage < 3 {
             tx.batch_execute(include_str!("../migrations/003.sql"))?;
         }
+        if storage < 4 {
+            tx.batch_execute(include_str!("../migrations/004.sql"))?;
+        }
         check_installation(&mut tx, self.simulation, false)?;
         tx.commit()?;
         Ok(
-            json!({"version":1, "knowledge_version":2, "storage_version":3, "simulation":self.simulation, "workspace":ws}),
+            json!({"version":1, "knowledge_version":2, "storage_version":4, "simulation":self.simulation, "workspace":ws}),
         )
     }
 
@@ -234,12 +238,18 @@ impl Store {
         // Mixed-resource projections cannot be redacted reliably in this milestone.
         if matches!(
             query,
-            Query::Audit { .. } | Query::Inspect { .. } | Query::Review { .. }
+            Query::Audit { .. }
+                | Query::Inspect { .. }
+                | Query::Review { .. }
+                | Query::Execution { .. }
+                | Query::Devices { .. }
         ) && has_holds(ctx.tx, ws)?
         {
             return Err(Error::Unauthorized);
         }
         let result = match query {
+            Query::Execution { run } => ctx.execution_status(&run)?,
+            Query::Devices { after } => ctx.devices(after)?,
             Query::Review { plan } => ctx.review_status(&plan)?,
             Query::Outline { document } => ctx.read(document, None)?,
             Query::Read { document, sid } => ctx.read(document, Some(sid))?,

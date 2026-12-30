@@ -27,10 +27,17 @@ fn fail(code: &str) -> Response {
 async fn guard(State(site): State<Site>, req: axum::extract::Request, next: Next) -> Response {
     let allowed = {
         let valid = |key| req.headers().get(key).and_then(|v| v.to_str().ok());
-        valid(header::HOST) == Some(site.host.as_str())
-            && (req.method() != "POST"
-                || (valid(header::ORIGIN) == Some(site.origin.as_str())
-                    && valid(header::CONTENT_TYPE) == Some("application/json")))
+        if req.uri().path() == "/device" {
+            req.method() == "POST"
+                && !req.headers().contains_key(header::ORIGIN)
+                && !req.headers().contains_key(header::COOKIE)
+                && valid(header::CONTENT_TYPE) == Some("application/json")
+        } else {
+            valid(header::HOST) == Some(site.host.as_str())
+                && (req.method() != "POST"
+                    || (valid(header::ORIGIN) == Some(site.origin.as_str())
+                        && valid(header::CONTENT_TYPE) == Some("application/json")))
+        }
     };
     if !allowed {
         return StatusCode::FORBIDDEN.into_response();
@@ -46,6 +53,41 @@ async fn guard(State(site): State<Site>, req: axum::extract::Request, next: Next
         HeaderValue::from_static("nosniff"),
     );
     reply
+}
+
+async fn device(State(site): State<Site>, headers: HeaderMap, body: Bytes) -> Response {
+    let Ok(input) = serde_json::from_slice::<clade_engine::device::Request>(&body) else {
+        return fail("invalid_input");
+    };
+    if serde_json::from_slice::<Value>(&body).ok() != Some(json!(input)) {
+        return fail("invalid_input");
+    }
+    let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::to_owned)
+    else {
+        return fail("unauthorized");
+    };
+    let Ok(permit) = site.permits.try_acquire_owned() else {
+        return fail("busy");
+    };
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        Store::connect()?.device(&token, input)
+    })
+    .await;
+    let value = match result {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => e.response(),
+        Err(_) => return fail("internal_error"),
+    };
+    if value.get("error").is_some() {
+        (StatusCode::BAD_REQUEST, Json(value)).into_response()
+    } else {
+        Json(json!({"result":value})).into_response()
+    }
 }
 
 async fn api(State(site): State<Site>, headers: HeaderMap, body: Bytes) -> Response {
@@ -157,6 +199,7 @@ pub fn serve() -> Result<Value, Error> {
                 }),
             )
             .route("/api", post(api))
+            .route("/device", post(device))
             .layer(DefaultBodyLimit::max(131072))
             .layer(middleware::from_fn_with_state(site.clone(), guard))
             .with_state(site.clone());

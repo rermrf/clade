@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/engine", "crates/store"]
-default-members = [".", "crates/engine", "crates/store"]
+members = ["crates/engine", "crates/store", "crates/runner"]
+default-members = [".", "crates/engine", "crates/store", "crates/runner"]
 resolver = "3"
 
 [workspace.dependencies]
@@ -9,6 +9,7 @@ serde_json = "1"
 
 [package]
 name = "clade"
+default-run = "clade"
 version = "0.1.0"
 edition = "2024"
 
@@ -24,4 +25,6 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+tempfile = "3"
+clade-runner = { path = "crates/runner" }
 postgres = { version = "0.19", features = ["with-serde_json-1"] }

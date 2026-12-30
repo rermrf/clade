@@ -95,7 +95,8 @@ impl Phase {
 impl Event {
     fn required_role(&self) -> RoleId {
         match self {
-            Self::Claim { .. } | Self::Submit { .. } => RoleId::Executor,
+            Self::Claim { .. } | Self::Submit { .. } | Self::Renew { .. } => RoleId::Executor,
+            Self::Release { .. } => RoleId::Coordinator,
             Self::MergeRequested { .. } | Self::Invalidate { .. } | Self::Cancel {} => {
                 RoleId::Coordinator
             }
@@ -139,6 +140,41 @@ pub(crate) fn advance(m: &Manifest, phase: &Phase, seq: u64, d: &Delivery) -> Tr
         }),
         (Phase::Succeeded { .. }, _) => Err(Refusal::AlreadySucceeded),
         (_, Event::Cancel {}) => Ok(phase.stop(Stop::Cancelled)),
+        (
+            Phase::Leased {
+                owner,
+                attempt,
+                epoch,
+                until,
+            },
+            Event::Renew {
+                attempt: sent,
+                epoch: fence,
+                until: end,
+            },
+        ) => {
+            if owner != &d.source || attempt != sent || epoch != fence {
+                return Err(Refusal::StaleAttempt);
+            }
+            if d.at >= *until || end <= until {
+                return Err(Refusal::LeaseExpired);
+            }
+            Ok((
+                Phase::Leased {
+                    owner: owner.clone(),
+                    attempt: *attempt,
+                    epoch: *epoch,
+                    until: *end,
+                },
+                None,
+            ))
+        }
+        (Phase::Leased { epoch, .. }, Event::Release { epoch: fence }) => {
+            if epoch != fence {
+                return Err(Refusal::StaleAttempt);
+            }
+            Ok((Phase::Ready, None))
+        }
         (_, Event::Invalidate { generation }) => {
             if *generation <= m.generation {
                 return Err(Refusal::StaleBinding);

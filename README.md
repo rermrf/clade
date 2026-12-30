@@ -1,6 +1,19 @@
 # Clade
 
-Clade 是一个 Rust 2024 workspace。当前实现 [RFC](docs/Clade-Rust-RFC.md) 的 **M3 流程与审批**：支持受限 YAML 评审流程、多人独立评审和 WebAuthn 审批。保留 M2 知识库、M1 模拟合并和 M0 离线重放。阶段记录见[实施计划](docs/changes/clade/plan.md)。
+Clade 是一个 Rust 2024 workspace。当前实现 [RFC](docs/Clade-Rust-RFC.md) 的 **M4 执行网络**，在 M3 人工审批后支持设备认领、隔离 Git 工作树和容器执行。保留 M2 知识库、M1 模拟合并和 M0 离线重放。阶段记录见[实施计划](docs/changes/clade/plan.md)。
+
+## M4：执行网络
+
+使用本机 Linux amd64 Docker 引擎、Git、Chrome 和 Node.js，在项目根目录运行：
+
+```powershell
+npm.cmd ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
+powershell -NoProfile -File tests\postgres\check.ps1 -M4
+```
+
+脚本自动构建执行镜像，启动独立 PostgreSQL 和内部 Responses 测试端，通过真实 Chrome 审批后验证两个隔离的 Linux 客户端、Codex App Server 和 Prettier。无需个人 Codex 凭据。首次构建需要下载公开依赖。详见 [M4 设备、权限、恢复与验收](fixtures/m4/README.md)。
+
+原 M3 及更早的数据库先停写、备份，再用新的 `clade migrate` 升级到存储版本 4。原来只使用示例短提交名的 M3 卡可查阅，但不能用于真实工作树调度。M4 不做 CI、合并或发布。
 
 ## M3：浏览器审批
 
@@ -85,7 +98,7 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M2
 
 ## 开发检查
 
-格式和静态检查分别需要 rustfmt 和 Clippy。默认成员为 CLI、纯引擎与 `clade-store`。共用 `serde` / `serde_json`，引擎不依赖时钟、网络或数据库。M1 使用 `postgres` 0.19 的同步事务和 JSONB 支持，避免通过 shell 拼接 SQL，也不要求单命令 CLI 自行管理 SQLx 异步池。代价是传递引入 Tokio 与 PostgreSQL 协议依赖，当前每次调用建立一个连接；升级 `Cargo.lock` 后应重跑数据库套件。
+格式和静态检查分别需要 rustfmt 和 Clippy。默认成员为 CLI、纯引擎、`clade-store` 和 `clade-runner`。共用 `serde` / `serde_json`，引擎不依赖时钟、网络或数据库。存储使用 `postgres` 0.19 的同步事务和 JSONB 支持，当前每次调用建立一个连接；升级 `Cargo.lock` 后应重跑数据库套件。
 
 ```sh
 cargo fmt --check
@@ -96,13 +109,13 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features --locked
 ```
 
-`cargo test` 覆盖纯引擎、假提供方与真实 CLI 进程。**数据库套件另行运行**：开启所有特性时显示为 `ignored` 的数据库用例由 `-M1`、`-M2` 和 `-M3` 分别执行。M0 的两会话交错试验使用容器内的 `isolationtester`：
+`cargo test` 覆盖纯引擎、假提供方与真实 CLI 进程。**外部套件另行运行**：开启所有特性时显示为 `ignored` 的数据库及执行器用例由 `-M1`、`-M2`、`-M3` 和 `-M4` 分别执行。M0 的两会话交错试验使用容器内的 `isolationtester`：
 
 ```powershell
 powershell -NoProfile -File tests\postgres\check.ps1
 ```
 
-[脚本](tests/postgres/check.ps1) 为每次测试分配独立 Compose 项目、随机密码和回环端口，不复用开发库。M0 逐行核对[交错试验](tests/postgres/advance.spec)的[预期轨迹](tests/postgres/advance.out)，出现 `PASS` 且进程返回 0 才算通过。各套测试结束时均移除本次的容器、网络和临时卷。升级镜像时请复验四套测试，特别是 `isolationtester` 路径。
+[脚本](tests/postgres/check.ps1) 为每次测试分配独立 Compose 项目、随机密码和回环端口，不复用开发库。M0 逐行核对[交错试验](tests/postgres/advance.spec)的[预期轨迹](tests/postgres/advance.out)，出现 `PASS` 且进程返回 0 才算通过。各套测试结束时均移除本次的容器、网络和临时卷。升级镜像时请复验五套测试，特别是 `isolationtester` 路径。
 
 ## 项目协作
 
