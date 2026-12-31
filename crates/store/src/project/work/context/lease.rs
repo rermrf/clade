@@ -5,7 +5,7 @@ use clade_engine::{device::Control, fixed::Binding};
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::project) struct Command {
-    order: RunId,
+    pub(in crate::project) order: RunId,
     digest: String,
     epoch: i64,
     action: Control,
@@ -57,6 +57,7 @@ impl Context<'_, '_> {
         device: &SourceId,
         cap: &Capability,
         op: &Operation,
+        native: bool,
     ) -> Result<Option<(Lease, Usage, Vec<Part>)>> {
         self.available(device)?;
         let ws = self.workspace.as_str();
@@ -82,6 +83,9 @@ impl Context<'_, '_> {
                 Err(Error::Refused(_)) => continue,
                 other => other?,
             };
+            if (work_version(&bundle)? == 2) != native {
+                continue;
+            }
             let editor = &bundle["scope"]["editor"];
             match op {
                 Operation::Poll { .. } if editor.is_null() => {}

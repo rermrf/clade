@@ -3,6 +3,40 @@ const assert=require('node:assert/strict');
 const {createHash}=require('node:crypto');
 const {Peer,checkPair,peerCommand,verifyTree,selection,verifyExecutor}=require('./handoff.cjs');
 
+const candidate=require('./candidate-peer.cjs');
+
+test('native peer format, work version and engine selection are explicit',()=>{
+  const docker=['--docker-peer','a'.repeat(64)];
+  for(const format of ['sha1','sha256']){
+    const mode=candidate.mode(docker,format);
+    assert.equal(mode.schema,'clade.device.v3');assert.equal(mode.dual,true);
+    assert.equal(candidate.mode(['--local'],format).dual,false);
+    assert.throws(()=>candidate.mode(['--peer','example'],format));
+    const oid=letter=>({algorithm:format,value:letter.repeat(format==='sha1'?40:64)});
+    const grant={fence:{instance:'example'},editor:{base:oid('a'),base_tree:oid('b')}};
+    const frame={kind:'candidate-tree',instance:'example',format,base:oid('a').value,initial:oid('b').value,tree:oid('c').value};
+    assert.equal(candidate.verifyTree(frame,grant,format),frame.tree);
+    for(const wrong of [{format:undefined},{instance:'other'},{base:frame.initial},{initial:frame.base},
+      {tree:'0'.repeat(frame.tree.length)},{tree:'e'.repeat(format==='sha1'?64:40)}]){
+      assert.throws(()=>candidate.verifyTree({...frame,...wrong},grant,format));
+    }
+  }
+  assert.equal(candidate.mode(docker).schema,'clade.device.v2');
+  assert.throws(()=>candidate.mode(['--local']));
+  assert.throws(()=>candidate.mode(docker,'md5'));
+  assert.throws(()=>candidate.mode([], 'sha1'));
+});
+
+test('only a live dropped response for the original seal can precede the retry',async()=>{
+  const packet={seq:42};
+  const peer=reply=>({send(kind,fields){
+    assert.equal(kind,'reply');assert.deepEqual(fields,{seq:42,drop:true,confirmDrop:true});
+  },async read(){return reply;}});
+  await candidate.cut(peer({kind:'dropped',seq:42}),packet);
+  await assert.rejects(candidate.cut(peer({kind:'dropped',seq:41}),packet));
+  await assert.rejects(candidate.cut(peer({kind:'request',seq:43}),packet));
+});
+
 test('invalid trailing frame does not skip peer shutdown',async()=>{
   let resolveClosed,finished=false;
   const peer={send(){},child:{stdin:{end(){}}},messages:(async function*(){yield {};throw Error('bad frame');})(),

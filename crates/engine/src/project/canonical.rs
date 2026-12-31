@@ -65,10 +65,17 @@ fn encode(value: &Value, out: &mut String) -> Validation {
 /// Canonicalize a typed, already decoded value. Sets must be checked by their
 /// schema first. Do not use this to accept unvalidated raw JSON.
 pub fn canonical<T: Serialize>(kind: &str, value: &T) -> Validation<Vec<u8>> {
+    canonical_version(kind, value, 1)
+}
+
+pub fn canonical_version<T: Serialize>(kind: &str, value: &T, version: u8) -> Validation<Vec<u8>> {
+    if !matches!(version, 1 | 2) {
+        return Err("unsupported_version");
+    }
     if kind.is_empty() || !kind.bytes().all(|c| c.is_ascii_lowercase() || c == b'_') {
         return Err("invalid_domain");
     }
-    let mut s = format!("clade/{kind}/v1\n");
+    let mut s = format!("clade/{kind}/v{version}\n");
     encode(
         &serde_json::to_value(value).map_err(|_| "invalid_record")?,
         &mut s,
@@ -77,8 +84,11 @@ pub fn canonical<T: Serialize>(kind: &str, value: &T) -> Validation<Vec<u8>> {
 }
 
 pub fn digest<T: Serialize>(kind: &str, value: &T) -> Validation<String> {
+    digest_version(kind, value, 1)
+}
+pub fn digest_version<T: Serialize>(kind: &str, value: &T, version: u8) -> Validation<String> {
     let mut hex = String::with_capacity(64);
-    for byte in Sha256::digest(canonical(kind, value)?) {
+    for byte in Sha256::digest(canonical_version(kind, value, version)?) {
         write!(hex, "{byte:02x}").expect("string write");
     }
     Ok(hex)
@@ -124,7 +134,7 @@ pub struct Reference {
 impl Reference {
     pub fn check(&self, kind: Kind, ws: &WorkspaceId, repo: &RepositoryId) -> Validation {
         if self.kind != kind
-            || self.schema != 1
+            || !(self.schema == 1 || (kind == Kind::Evidence && self.schema == 2))
             || self.workspace != *ws
             || self.repo_id != *repo
             || !(1..=SAFE_INTEGER).contains(&self.rev)
@@ -181,7 +191,7 @@ impl<T: Serialize> Record<T> {
             repo_id: self.repo_id.clone(),
             id: self.id.clone(),
             rev: self.rev,
-            digest: digest(self.kind.name(), self)?,
+            digest: digest_version(self.kind.name(), self, self.schema)?,
         };
         r.check(self.kind, &self.workspace, &self.repo_id)?;
         Ok(r)

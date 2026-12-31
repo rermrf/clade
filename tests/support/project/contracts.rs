@@ -21,7 +21,7 @@ fn setup(db: &'static str) -> (Cli, Client, Value) {
         profile: "simulation",
         db,
     };
-    assert_eq!(cli.call(&["migrate"], None)["storage_version"], 11);
+    assert_eq!(cli.call(&["migrate"], None)["storage_version"], 12);
     seed(cli);
     let samples = parse(include_str!(
         "../../../fixtures/m5-5/contracts/vectors.json"
@@ -382,7 +382,7 @@ fn v6_upgrade_preserves_unbound_plan_and_pending_task() {
     db.batch_execute("ALTER TABLE clade.installation DROP CONSTRAINT block_v7")
         .unwrap();
     for _ in 0..2 {
-        assert_eq!(c.call(&["migrate"], None)["storage_version"], 11);
+        assert_eq!(c.call(&["migrate"], None)["storage_version"], 12);
     }
     assert_eq!(query(c, "show", doc("I", 1))["content"], old);
     assert_eq!(query(c, "show", doc("P", 1))["content"], old_plan);

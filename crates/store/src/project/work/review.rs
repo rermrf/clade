@@ -175,13 +175,12 @@ impl Context<'_, '_> {
         if b["workspace"] != ws
             || b["order"] != order.as_str()
             || b["serial"] != serial
-            || b["schema"] != "clade.work.v1"
             || b["action"] != action.name()
             || b["flow_ref"]["revision"] != flow
             || b["flow_ref"]["digest"] != row.get::<_, &str>(5)
             || row.get::<_, i32>(6) != 1
             || row.get::<_, i32>(7) != POLICY as i32
-            || digest("approval", &b).map_err(corrupt)? != hash
+            || digest_version("approval", &b, work_version(&b)?).map_err(corrupt)? != hash
         {
             return Err(Error::CorruptData);
         }

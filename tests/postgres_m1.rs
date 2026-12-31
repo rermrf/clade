@@ -604,3 +604,35 @@ fn authorization_precedes_cached_requests_and_history_reads() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires isolated PostgreSQL; run check.ps1 -M1"]
+fn simulation_copy_can_only_reopen_its_own_profile() {
+    let mut db = connect("postgres");
+    db.batch_execute("CREATE DATABASE g1_sim_source").unwrap();
+    let mut cli = Cli {
+        workspace: "archive",
+        db: "g1_sim_source",
+        profile: "simulation",
+    };
+    assert_eq!(cli.call(&["migrate"], None)["simulation"], true);
+    db.batch_execute("CREATE DATABASE g1_sim_copy TEMPLATE g1_sim_source")
+        .unwrap();
+    cli.db = "g1_sim_copy";
+    let query = || json!({"op":"devices"});
+    assert_eq!(cli.query(query())["error"], "recovery_required");
+    let admin = |msg| cli.call(&["baseline", "-"], Some(msg));
+    let gate = admin(json!({"op":"freeze"}));
+    assert_eq!(gate["frozen"], true);
+    assert_eq!(
+        admin(
+            json!({"op":"resume","generation":gate["generation"],"reconciliation":"a".repeat(64)})
+        )["frozen"],
+        false
+    );
+    assert_ne!(cli.query(query())["error"], "recovery_required");
+    assert_eq!(
+        admin(json!({"op":"verify","repo_id":"r","snapshot":"a".repeat(64)}))["error"],
+        "unauthorized"
+    );
+}

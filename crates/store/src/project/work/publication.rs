@@ -1,11 +1,11 @@
 //! One durable marker per effect. The worker may be restarted between the
 //! marker and the response; only reconciliation can fill an existing marker.
 mod cards;
-mod git;
+pub(super) mod git;
 mod proof;
 mod provider;
 use super::*;
-use crate::{Store, audit, knowledge::hash, lock_workspace};
+use crate::{Store, audit, knowledge::hash, lock_gate};
 use clade_engine::{
     RepositoryId,
     delivery::sha256,
@@ -374,9 +374,16 @@ impl Store {
         &mut self,
         work: impl FnOnce(&mut Context<'_, '_>) -> Result<T>,
     ) -> Result<T> {
+        self.publication_tx(false, work)
+    }
+    fn publication_tx<T>(
+        &mut self,
+        check_only: bool,
+        work: impl FnOnce(&mut Context<'_, '_>) -> Result<T>,
+    ) -> Result<T> {
         require(!self.simulation, "publication_disabled")?;
         let mut tx = Self::transaction(&mut self.client)?;
-        lock_workspace(&mut tx, self.workspace.as_str(), false)?;
+        lock_gate(&mut tx, self.workspace.as_str(), false, check_only)?;
         let id = uuid::Uuid::new_v4().to_string();
         let value = work(&mut Context {
             tx: &mut tx,
@@ -439,7 +446,7 @@ impl Store {
     pub fn publication(&mut self, cmd: Command) -> Result<Value> {
         let result = self.drive(&cmd);
         if let Err(Error::Refused(reason)) = &result {
-            self.publication_lock(|c| {
+            self.publication_tx(cmd.op == Op::Check, |c| {
                 audit(
                     c.tx,
                     c.workspace.as_str(),
@@ -575,13 +582,14 @@ impl Store {
                 op,
                 &request,
                 (result, applied.ok_or(Error::CorruptData)?),
+                None,
             );
         }
         self.accept(cmd, &s, op, &request, result, applied)
     }
     fn recover(&mut self, cmd: &Command) -> Result<Value> {
         // Check is query-only against the provider. A marker is never erased.
-        let (binding,origin,op,req)=self.publication_lock(|c|{
+        let (binding,origin,op,req,frozen)=self.publication_tx(true,|c|{
             let ws=c.workspace.as_str();
             let row=c.tx.query_opt("SELECT i.action,i.request,w.repo_id,w.bundle->'origin' FROM clade.publication_intents i JOIN clade.work_orders w ON i.workspace=w.workspace AND i.approval=w.digest LEFT JOIN clade.publication_receipts r ON r.workspace=i.workspace AND r.intent=i.intent WHERE i.workspace=$1 AND i.reference=$2 AND r.intent IS NULL ORDER BY i.sent_at LIMIT 1",&[&ws,&cmd.reference])?.ok_or_else(||invalid("not_pending"))?;
             let op:Op=decode(json!(row.get::<_,&str>(0)))?;
@@ -589,13 +597,27 @@ impl Store {
             require(req["order"]==cmd.order.as_str(),"target_mismatch")?;
             let binding=c.publication_binding(&decode(json!(row.get::<_,&str>(2)))?)?;
             require(req["binding"]==sum("publication_binding",&binding)?,"target_mismatch")?;
-            Ok((binding,row.get::<_,Value>(3),op,req))
+            let frozen:bool=c.tx.query_one("SELECT frozen FROM clade.snapshot_gate WHERE workspace=$1",&[&ws])?.get(0);
+            Ok((binding,row.get::<_,Value>(3),op,req,frozen))
         })?;
         if matches!(op, Op::PublishRef | Op::CreatePr) {
             // Reconciliation of an external fact requires the isolated read
             // role and original binding, not a still-active business grant.
             let result = Remote::connect(&binding, &origin)?.receipt(op, &req)?;
-            return self.record_external(cmd, op, &req, result);
+            return self.record_external(cmd, op, &req, result, None);
+        }
+        if frozen && op == Op::Materialize {
+            let material = self.publication_tx(true, |c| c.restore_material(&cmd.reference))?;
+            let result = material.materialize(&req, true)?;
+            let observed = self.publication_tx(true, |c| c.now())?;
+            self.record_external(cmd, op, &req, (result, observed), None)?;
+            return Ok(json!({"observed":true,"historical":true}));
+        }
+        if frozen && matches!(op, Op::Review | Op::Verify | Op::Ci) {
+            let (reply, ms) = Remote::connect(&binding, &origin)?.receipt(op, &req)?;
+            self.publication_tx(true, |c| c.replay_proof(&req, &reply, ms))?;
+            let historical = json!({"historical":true,"proof":sum(if op==Op::Review{"review_proof"}else{"evidence_proof"},&reply)?,"valid_until_ms":0});
+            return self.record_external(cmd, op, &req, (historical, ms), Some(&reply));
         }
         let active = self.publication_lock(|c| {
             let s = c.publication_state(&cmd.order, &cmd.reference)?;
@@ -607,14 +629,14 @@ impl Store {
         });
         if op == Op::Ci && matches!(active, Err(Error::Refused(_) | Error::Unauthorized)) {
             let (proof, ms) = Remote::connect(&binding, &origin)?.receipt(op, &req)?;
-            State::authenticate(&binding, op, &req, &proof)?;
+            self.publication_tx(true, |c| c.replay_proof(&req, &proof, ms))?;
             require(
                 proof["body"]["app"] == binding.check_app
                     && proof["body"]["check_id"].as_u64().is_some_and(|n| n > 0),
                 "untrusted_check",
             )?;
             let historical = json!({"historical":true,"proof":sum("evidence_proof",&proof)?,"check_id":proof["body"]["check_id"],"valid_until_ms":0});
-            return self.record_external(cmd, op, &req, (historical, ms));
+            return self.record_external(cmd, op, &req, (historical, ms), Some(&proof));
         }
         let s = active?;
         let (result, applied) = if op == Op::Materialize {
@@ -631,8 +653,9 @@ impl Store {
         op: Op,
         req: &Value,
         (result, ms): (Value, u64),
+        proof: Option<&Value>,
     ) -> Result<Value> {
-        self.publication_lock(|c|{
+        self.publication_tx(cmd.op==Op::Check,|c|{
             let id=text(&req["intent"])?;
             require(c.sent(&cmd.reference,op)?.as_ref()==Some(req),"receipt_conflict")?;
             let applied=c.applied(id,Some(ms))?;
@@ -642,6 +665,7 @@ impl Store {
                 let prior:String=c.tx.query_one("SELECT digest FROM clade.publication_receipts WHERE workspace=$1 AND intent=$2",&[&c.workspace.as_str(),&id])?.get(0);
                 require(prior==digest,"receipt_conflict")?;
             }
+            if inserted==1 && let Some(envelope)=proof { c.archive_proof(&cmd.reference,id,envelope)?; }
             c.note(op,&cmd.reference,&json!({"intent":id,"observed":digest}))?;
             // No new permission is created. Do not echo private facts on a hold.
             if crate::has_holds(c.tx,c.workspace.as_str())?{return Ok(json!({"observed":true,"intent":id}));}
@@ -667,6 +691,7 @@ impl Store {
             require(now<expiry || reconciling,"approval_expired")?;
             // Validate late evidence against its original time, never extend
             // valid_until_ms: subsequent decisions still call fresh(now).
+            if matches!(op,Op::Review|Op::Verify|Op::Ci) {c.archive_proof(&s.reference,id,&reply)?;}
             let result=if matches!(op,Op::Review|Op::Verify|Op::Ci){current.proof(op,req,reply,if cmd.op==Op::Check {applied as u64}else{now})?}else{reply};
             let hash=sum("publication_receipt",&result)?;
             require(c.tx.execute("INSERT INTO clade.publication_receipts(workspace,intent,result,digest,applied_ms) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",&[&c.workspace.as_str(),&id,&result,&hash,&applied])?==1,"already_confirmed")?;
@@ -676,6 +701,114 @@ impl Store {
     }
 }
 impl Context<'_, '_> {
+    fn archive_proof(&mut self, reference: &str, id: &str, envelope: &Value) -> Result<()> {
+        self.tx.execute("INSERT INTO clade.baseline_proofs SELECT workspace,$3,$4 FROM clade.change_sets WHERE workspace=$1 AND reference=$2 AND record->>'schema'='2'",&[&self.workspace.as_str(),&reference,&id,envelope])?;
+        Ok(())
+    }
+    // Replay the original verification at its execution time. This builds
+    // no new permission and never sends, even if the original card expired.
+    fn replay_proof(&mut self, request: &Value, envelope: &Value, at: u64) -> Result<Value> {
+        use clade_engine::project::Kind;
+        let reference = text(&request["reference"])?;
+        let material = self.restore_material(reference)?;
+        let change = material.record.clone();
+        let subject: Subject = decode(change["body"]["subject"].clone())?;
+        let binding = self.publication_binding(&subject.repo_id)?;
+        let ws = self.workspace.as_str();
+        let marker=self.tx.query_opt("SELECT w.bundle,w.digest FROM clade.publication_intents i JOIN clade.work_orders w ON w.workspace=i.workspace AND w.digest=i.approval WHERE i.workspace=$1 AND i.reference=$2 AND i.intent=$3 AND w.action='develop'",&[&ws,&reference,&text(&request["intent"])?])?.ok_or_else(||invalid("material_unavailable"))?;
+        let dev: Value = marker.get(0);
+        let grant: &str = marker.get(1);
+        let original = &change["body"]["development_grant"];
+        require(
+            dev["scope_digest"] == change["body"]["scope_ref"]
+                && (original == grant
+                    || (dev["restricted"]["original"] == *original
+                        && dev["restricted"]["reference"] == reference))
+                && digest_version("approval", &dev, work_version(&dev)?).map_err(invalid)? == grant,
+            "material_unavailable",
+        )?;
+        let reg = self.registry_at(&subject.repo_id, Some(sql_number(subject.policy_rev)?))?;
+        let profile = self.historical(&subject.profile, Kind::Profile, &subject.repo_id)?;
+        let spec = self.historical(&subject.spec, Kind::Acceptance, &subject.repo_id)?;
+        let op: Op = decode(request["action"].clone())?;
+        let mut facts = json!({});
+        for row in self.tx.query("SELECT action,result,digest FROM clade.publication_intents JOIN clade.publication_receipts USING(workspace,intent)
+            WHERE workspace=$1 AND reference=$2 AND action IN ('materialize','review','verify')",&[&ws,&reference])? {
+            let value:Value=row.get(1);
+            require(sum("publication_receipt",&value)?==row.get::<_,&str>(2),"invalid_receipt")?;
+            facts[row.get::<_,&str>(0)]=value;
+        }
+        let proposal = if op == Op::Ci {
+            let q = &request["proposal"];
+            let key = sum("proposal", q)?;
+            require(self.tx.query_opt("SELECT FROM clade.proposals WHERE workspace=$1 AND reference=$2 AND digest=$3 AND record=$4",&[&ws,&reference,&key,q])?.is_some(),"material_unavailable")?;
+            Some(q.clone())
+        } else {
+            None
+        };
+        let state = State {
+            binding,
+            grant: grant.into(),
+            dev,
+            reference: reference.into(),
+            change,
+            material,
+            facts,
+            proposal,
+            evidence: None,
+            stopped: false,
+            reg,
+            profile,
+            spec,
+        };
+        let expected = state.request(op, decode(request["started_ms"].clone())?)?;
+        let actual = request;
+        require(
+            actual == &expected
+                && at >= decode(request["started_ms"].clone())?
+                && at < decode(request["expires_ms"].clone())?,
+            "receipt_conflict",
+        )?;
+        state.proof(op, request, envelope.clone(), at)
+    }
+    pub(super) fn verify_envelope(
+        &mut self,
+        repo: &RepositoryId,
+        request: &Value,
+        result: &Value,
+        applied: i64,
+    ) -> Result<()> {
+        let binding = self.publication_binding(repo)?;
+        let op: Op = decode(request["action"].clone())?;
+        let row = self
+            .tx
+            .query_opt(
+                "SELECT envelope FROM clade.baseline_proofs WHERE workspace=$1 AND intent=$2",
+                &[&self.workspace.as_str(), &text(&request["intent"])?],
+            )?
+            .ok_or_else(|| invalid("material_unavailable"))?;
+        let envelope: Value = row.get(0);
+        let verified = self.replay_proof(
+            request,
+            &envelope,
+            u64::try_from(applied).map_err(|_| Error::CorruptData)?,
+        )?;
+        require(
+            result["historical"] == true || *result == verified,
+            "material_unavailable",
+        )?;
+        let domain = if op == Op::Review {
+            "review_proof"
+        } else {
+            "evidence_proof"
+        };
+        require(
+            request["binding"] == sum("publication_binding", &binding)?
+                && result["proof"] == sum(domain, &envelope)?,
+            "material_unavailable",
+        )?;
+        Ok(())
+    }
     fn applied(&mut self, id: &str, time: Option<u64>) -> Result<i64> {
         let sent:i64=self.tx.query_one("SELECT floor(extract(epoch FROM sent_at)*1000)::bigint FROM clade.publication_intents WHERE workspace=$1 AND intent=$2",&[&self.workspace.as_str(),&id])?.get(0);
         let now = sql_number(self.now()?)?;

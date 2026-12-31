@@ -254,6 +254,7 @@ impl Client {
             serde_json::from_value(grant["editor"].clone()).map_err(|_| "invalid_grant")?;
         if grant["kind"] != "leased"
             || grant["capability"] != json!(cap)
+            || plan.snapshot.is_some() != self.native
             || plan.model_image != model
             || plan.toolchain.image_digest != test
             || !matches!(grant["origin"].as_str(), Some("fixture" | "lab"))

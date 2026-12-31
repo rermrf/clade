@@ -154,7 +154,7 @@ fn project_isolation_and_legacy_gates() {
         profile: "production",
         db: "project_scope",
     };
-    assert_eq!(c.call(&["migrate"], None)["storage_version"], 11);
+    assert_eq!(c.call(&["migrate"], None)["storage_version"], 12);
     seed(c);
     let mut spoof = parse(SHOW);
     spoof["workspace"] = json!("elsewhere");
@@ -289,7 +289,7 @@ fn v5_migration_failure_is_atomic_and_does_not_dispatch_old_jobs() {
     db.batch_execute("ALTER TABLE clade.installation DROP CONSTRAINT inject_last_step")
         .unwrap();
     for _ in 0..2 {
-        assert_eq!(c.call(&["migrate"], None)["storage_version"], 11);
+        assert_eq!(c.call(&["migrate"], None)["storage_version"], 12);
         assert_eq!(snapshot(&mut db)[1], 10);
     }
     assert_eq!(

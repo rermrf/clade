@@ -16,12 +16,13 @@ async function checkpoint(key) {
   assert.equal((await event)[0],'ok');
 }
 function project(verb,op,payload,base_rev,expected,id=randomUUID()) {
-  const msg={schema,workspace,op,payload};
+  const protocol=process.env.CLADE_FIXTURE_FORMAT && /^(work\.(get|propose|renew|withdraw|control)|publish\.request|merge\.request|candidate\.(object|verify)|publication\.get)$/.test(op)?'clade.project.v2':schema;
+  const msg={schema:protocol,workspace,op,payload};
   if (verb==='apply') Object.assign(msg,{request_id:id,base_rev});
   const r=spawnSync(cli,[verb,'-'],{input:JSON.stringify(msg),encoding:'utf8',windowsHide:true,timeout:15000});
   assert.equal(r.status,expected?2:0,op+' '+r.stderr);
   const wire=JSON.parse(expected?r.stderr:r.stdout);
-  assert.equal(wire.schema,schema); assert.equal(wire.error?.code,expected,op+': '+r.stderr);
+  assert.equal(wire.schema,protocol); assert.equal(wire.error?.code,expected,op+': '+r.stderr);
   return wire.result;
 }
 const get=(action='develop',serial)=>project('query','work.get',{order,action,serial});
@@ -140,7 +141,7 @@ async function readOnly(p) {
 }
 async function main() {
   const reader=process.env.CLADE_PG_DATABASE==='work_context';
-  const publishing=['work_publish','work_renew','work_reconcile','work_elapsed'].includes(process.env.CLADE_PG_DATABASE);
+  const publishing=['work_missing','work_frozen','work_native','work_wide','work_publish','work_renew','work_reconcile','work_elapsed'].includes(process.env.CLADE_PG_DATABASE);
   const editor=publishing || process.env.CLADE_PG_DATABASE==='work_editor';
   if (!reader && !editor) assert.equal(process.env.CLADE_PG_DATABASE,'work_browser');
   if(publishing)process.env.CLADE_PUBLICATION_READ=require('node:crypto').randomBytes(32).toString('hex');

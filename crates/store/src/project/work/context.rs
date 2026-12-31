@@ -72,6 +72,15 @@ impl Store {
         if self.simulation || token.len() != 64 || contains_nul(&json!(request)) {
             return Err(Error::Unauthorized);
         }
+        let native = matches!(request.schema, clade_engine::device::context::Schema::V3);
+        if native
+            && matches!(
+                request.command,
+                Operation::Poll { .. } | Operation::Finish { .. }
+            )
+        {
+            return refuse("invalid_input");
+        }
         let fingerprint = hash(&serde_json::to_vec(&request).map_err(|_| Error::CorruptData)?);
         let ws = self.workspace.as_str();
         let internal = Uuid::new_v4().to_string();
@@ -115,6 +124,7 @@ impl Store {
                     nominations = Some(Nominations::interrupted());
                 }
             }
+            if let Some(f)=request.command.fence() && let Some(r)=ctx.tx.query_opt("SELECT w.bundle->>'schema' FROM clade.work_attempts a JOIN clade.work_orders w USING(workspace,digest) WHERE workspace=$1 AND device=$2 AND instance=$3",&[&ws,&device.as_str(),&f.instance.as_str()])? && (r.get::<_,&str>(0)=="clade.work.v2")!=native {return refuse("capability_mismatch");}
             if let Operation::Search { fence } = &request.command
                 && nominations.is_none()
             {
@@ -156,7 +166,14 @@ impl Store {
                     Err(e) => Err(e),
                 }
             } else {
-                ctx.process_reader(&device, &cap, &request.command, nominations, prepared)
+                ctx.process_reader(
+                    &device,
+                    &cap,
+                    native,
+                    &request.command,
+                    nominations,
+                    prepared,
+                )
             };
             let (mut summary, parts) = match outcome {
                 Ok(reply) => reply,
@@ -246,6 +263,7 @@ impl Context<'_, '_> {
         &mut self,
         device: &SourceId,
         cap: &Capability,
+        native: bool,
         op: &Operation,
         nominations: Option<Nominations>,
         prepared: Option<Result<candidate::Prepared>>,
@@ -255,7 +273,7 @@ impl Context<'_, '_> {
                 if cap != capability {
                     return refuse("capability_mismatch");
                 }
-                let Some(grant) = self.claim(device, cap, op)? else {
+                let Some(grant) = self.claim(device, cap, op, native)? else {
                     return Ok((json!({"idle":true}), vec![]));
                 };
                 grant
@@ -349,7 +367,11 @@ impl Context<'_, '_> {
         }
         limits.check(&usage)?;
         self.advance(&mut l, op)?;
-        event["schema"] = json!("clade.device.v2");
+        event["schema"] = json!(if native {
+            "clade.device.v3"
+        } else {
+            "clade.device.v2"
+        });
         event["development"] = json!(l.hash);
         event["fence"] = json!(l.fence);
         event["usage"] = json!(usage);

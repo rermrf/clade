@@ -66,7 +66,7 @@ impl Context<'_, '_> {
         let base = if scope["editor"].is_object() {
             self.work_authority(&decode(scope["profile"]["repo_id"].clone())?, None)?
                 .2
-                .editor
+                .into_snapshot()
         } else {
             None
         };

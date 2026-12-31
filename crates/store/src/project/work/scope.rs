@@ -6,7 +6,11 @@ use clade_engine::{
     RepositoryId,
     device::context::Reader,
     fixed::{Binding, covers},
-    project::{Component, FileOp, Stage},
+    project::{
+        Component, FileOp, Record, Registry, Stage,
+        baseline::BaselineRef,
+        candidate::{Baseline, portable},
+    },
 };
 
 #[derive(Serialize, Deserialize)]
@@ -27,11 +31,24 @@ struct Service {
 #[serde(deny_unknown_fields)]
 struct Lock {
     path: String,
-    content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Authority {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    schema: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline: Option<BaselineRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    compile: Option<Vec<String>>,
+    #[serde(skip)]
+    material: Option<Baseline>,
     origin: Origin,
     author: EventId,
     database_role: String,
@@ -67,8 +84,102 @@ impl Authority {
             })
             .map(|m| &m.principal)
     }
+    fn check_registry(&self, reg: &Record<Registry>) -> Result<()> {
+        if self.origin != reg.origin
+            || self.verify.principal != reg.body.issuer
+            || self.verify.handler.digest != reg.body.verifier_digest
+            || self.reader.as_ref().is_some_and(|r| {
+                r.capability.repository != reg.body.allowed.repository
+                    || !reg
+                        .body
+                        .allowed
+                        .targets
+                        .iter()
+                        .any(|t| t.platform == r.capability.platform)
+            })
+        {
+            return refuse("baseline_mismatch");
+        }
+        if self.baseline.is_some()
+            && (reg
+                .body
+                .allowed
+                .handlers
+                .iter()
+                .any(|h| h.stage == Stage::Candidate && h.component != self.verify.handler)
+                || self.compile.as_ref().is_none_or(|paths| {
+                    paths.is_empty()
+                        || paths.len() > 64
+                        || !paths.windows(2).all(|p| p[0] < p[1])
+                        || paths
+                            .iter()
+                            .any(|p| !portable(p) || !covers(&reg.body.allowed.read_rules, p))
+                }))
+        {
+            return refuse("invalid_authority");
+        }
+        Ok(())
+    }
+    pub(super) fn check_pin(
+        &self,
+        r: &BaselineRef,
+        reg: &Record<Registry>,
+        data: &Baseline,
+    ) -> Result<()> {
+        self.validate()?;
+        self.check_registry(reg)?;
+        if self.compile.as_ref().is_none_or(|paths| {
+            paths.iter().any(|p| {
+                !data.files.iter().any(|f| f.path == *p)
+                    && !reg
+                        .body
+                        .allowed
+                        .write_rules
+                        .iter()
+                        .any(|w| w.path == *p && w.ops.contains(&FileOp::Add))
+            })
+        }) {
+            return refuse("baseline_mismatch");
+        }
+        let expected = &reg.body.allowed.toolchain.lock_inputs;
+        if self.baseline.as_ref() != Some(r)
+            || self.locks.len() != expected.len()
+            || self
+                .locks
+                .iter()
+                .zip(expected)
+                .any(|(l, x)| l.path != x.path || l.sha256.as_ref() != Some(&x.sha256))
+        {
+            return refuse("baseline_mismatch");
+        }
+        Ok(())
+    }
+    pub(super) fn snapshot(&self) -> Option<&Baseline> {
+        self.editor.as_ref().or(self.material.as_ref())
+    }
+    pub(super) fn into_snapshot(self) -> Option<Baseline> {
+        self.editor.or(self.material)
+    }
     fn validate(&self) -> Result<()> {
-        if self.editor.is_some()
+        match (&self.baseline, self.schema, &self.model_image) {
+            (None, None, None)
+                if self.compile.is_none()
+                    && self
+                        .locks
+                        .iter()
+                        .all(|l| l.content.is_some() && l.sha256.is_none()) => {}
+            (Some(r), Some(2), Some(image))
+                if self.compile.is_some()
+                    && self.editor.is_none()
+                    && self.base == r.base
+                    && self.tree == r.base_tree
+                    && clade_engine::delivery::sha256(image)
+                    && self.locks.iter().all(|l| {
+                        l.content.is_none() && l.sha256.is_some() && portable(&l.path)
+                    }) => {}
+            _ => return refuse("invalid_authority"),
+        }
+        if (self.editor.is_some() || self.baseline.is_some())
             != self
                 .reader
                 .as_ref()
@@ -131,10 +242,27 @@ impl Context<'_, '_> {
         let row=self.tx.query_opt("SELECT rev,policy_rev,record,current_user::text FROM clade.work_authorities
             WHERE workspace=$1 AND repo_id=$2 AND ($3::bigint IS NULL OR rev=$3) ORDER BY rev DESC LIMIT 1",
             &[&self.workspace.as_str(),&repo.as_str(),&version])?.ok_or_else(||invalid("authority_required"))?;
-        let a: Authority = from_record(row.get(2))?;
+        let mut a: Authority = from_record(row.get(2))?;
         a.validate()?;
         if a.database_role != row.get::<_, &str>(3) {
             return Err(Error::Unauthorized);
+        }
+        if let Some(r) = &a.baseline {
+            if &r.repo_id != repo {
+                return refuse("baseline_mismatch");
+            }
+            let mut data = self.pinned(r, row.get(0))?;
+            data.model_image = a.model_image.clone().ok_or(Error::CorruptData)?;
+            for l in &a.locks {
+                if !data
+                    .files
+                    .iter()
+                    .any(|f| f.path == l.path && Some(hash(f.text.as_bytes())) == l.sha256)
+                {
+                    return refuse("baseline_mismatch");
+                }
+            }
+            a.material = Some(data);
         }
         Ok((row.get(0), row.get(1), a))
     }
@@ -180,11 +308,9 @@ impl Context<'_, '_> {
         let profile = self.current_profile(&p.profile, &reg)?;
         let cap = &profile.body.selected;
         let (authority_rev, policy_rev, a) = self.work_authority(repo, None)?;
-        if a.origin != reg.origin
-            || policy_rev as u64 != reg.rev
+        a.check_registry(&reg)?;
+        if policy_rev as u64 != reg.rev
             || a.base != p.base
-            || a.verify.principal != reg.body.issuer
-            || a.verify.handler.digest != reg.body.verifier_digest
             || cap
                 .handlers
                 .iter()
@@ -194,7 +320,14 @@ impl Context<'_, '_> {
                 .iter()
                 .zip(&cap.toolchain.lock_inputs)
                 .any(|(actual, lock)| {
-                    actual.path != lock.path || hash(actual.content.as_bytes()) != lock.sha256
+                    actual.path != lock.path
+                        || actual
+                            .content
+                            .as_ref()
+                            .map(|s| hash(s.as_bytes()))
+                            .or_else(|| actual.sha256.clone())
+                            .as_ref()
+                            != Some(&lock.sha256)
                 })
         {
             return refuse("baseline_mismatch");
@@ -276,9 +409,10 @@ impl Context<'_, '_> {
             {
                 return refuse("invalid_reader");
             }
-            if let Some(base) = &a.editor {
+            if let Some(base) = a.snapshot() {
                 use clade_engine::project::candidate::EditPlan;
-                let plan = EditPlan {
+                let mut plan = EditPlan {
+                    snapshot: a.baseline.clone(),
                     base: a.base.clone(),
                     base_tree: a.tree.clone(),
                     allowed_reads: cap.read_rules.clone(),
@@ -291,13 +425,36 @@ impl Context<'_, '_> {
                 let inputs = base
                     .files
                     .iter()
-                    .filter(|f| covers(&plan.allowed_reads, &f.path))
+                    .filter(|f| portable(&f.path) && covers(&plan.allowed_reads, &f.path))
                     .collect::<Vec<_>>();
                 if inputs.len() > 32 {
                     return refuse("invalid_checkout");
                 }
                 for file in inputs {
                     scope["mandatory"].as_array_mut().ok_or(Error::CorruptData)?.push(json!({"source":"baseline","path":file.path,"reason":"code","byte_range":[0,file.text.len()],"sha256":hash(file.text.as_bytes())}));
+                }
+                if plan.snapshot.is_some() {
+                    let paths = base
+                        .files
+                        .iter()
+                        .filter(|f| portable(&f.path) && covers(&plan.allowed_reads, &f.path))
+                        .map(|f| &f.path)
+                        .chain(
+                            plan.writes
+                                .iter()
+                                .filter(|w| !base.files.iter().any(|f| f.path == w.path))
+                                .map(|w| &w.path),
+                        )
+                        .collect::<std::collections::BTreeSet<_>>();
+                    // One mount in G1. Refuse a different compile projection rather
+                    // than silently granting the test process all readable paths.
+                    let allowed: Vec<String> = paths.into_iter().cloned().collect();
+                    if a.compile.as_ref() != Some(&allowed) {
+                        return refuse("unsupported_capability");
+                    }
+                    plan.allowed_reads = allowed.clone();
+                    scope["allowed_reads"] = json!(allowed);
+                    scope["ranges"] = json!({"preserve":plan.snapshot,"checkout":allowed,"read":allowed,"compile":a.compile,"write":plan.writes});
                 }
                 scope["editor"] = json!(plan);
             }
@@ -308,13 +465,14 @@ impl Context<'_, '_> {
             design: design.clone(),
             generation: *generation,
         };
+        let version = a.schema.unwrap_or(1);
         let action = Purpose::Develop;
         Ok(
-            json!({"schema":"clade.work.v1","class":action.class(),"action":action,"order":p.order,"serial":serial,"origin":reg.origin,
+            json!({"schema":if version==2{"clade.work.v2"}else{"clade.work.v1"},"class":action.class(),"action":action,"order":p.order,"serial":serial,"origin":reg.origin,
             "workspace":self.workspace,"repo_id":repo,"repository":repository,"author":a.author,"binding":binding,"base":p.base,"paths":p.paths,
-            "profile":p.profile,"acceptance":p.spec,"policy_ref":profile.body.policy_ref,"authority_rev":authority_rev,"authority_digest":digest("authority",&a).map_err(invalid)?,
+            "profile":p.profile,"acceptance":p.spec,"policy_ref":profile.body.policy_ref,"authority_rev":authority_rev,"authority_digest":digest_version("authority",&a,version).map_err(invalid)?,
             "flow_ref":{"revision":flow,"digest":row.get::<_,String>(1),"interpreter":row.get::<_,i32>(2),"policy":row.get::<_,i32>(3)},"access_epoch":epoch,
-            "subject_ref":digest("work_subject",p).map_err(invalid)?,"input_refs":[p.profile,p.spec],"scope_digest":digest("scope",&scope).map_err(invalid)?,"scope":scope,"risk":p.risk,"cost":p.cost,
+            "subject_ref":digest("work_subject",p).map_err(invalid)?,"input_refs":[p.profile,p.spec],"scope_digest":digest_version("scope",&scope,version).map_err(invalid)?,"scope":scope,"risk":p.risk,"cost":p.cost,
             "effects":action.effects(),"not_before":start,"expires_at":start+u64::from(a.ttl_seconds)*1000}),
         )
     }

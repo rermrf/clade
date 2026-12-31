@@ -49,14 +49,18 @@ impl Snapshot {
         }
         let subject = json!({"order":self.fence.run,"binding":b["binding"],"profile":b["profile"],"spec":b["acceptance"],"base":self.plan.base,"repo_id":b["repo_id"],
             "policy_rev":b["policy_ref"]["rev"],"policy_digest":b["policy_ref"]["digest"],"access_epoch":b["access_epoch"],"plan_digest":b["scope"]["plan"]["content_digest"]});
-        let body = json!({"subject":subject,"development_grant":self.grant,"device":device,"fence":self.fence,"tool_ref":self.plan.toolchain,
+        let mut body = json!({"subject":subject,"development_grant":self.grant,"device":device,"fence":self.fence,"tool_ref":self.plan.toolchain,
             "scope_ref":b["scope_digest"],"consumed_context_ref":self.exec.consumed,"base_tree":self.plan.base_tree,"entries":entries,
             "candidate_tree":tree,"diff_digest":diff,"execution_ref":digest("execution",&self.exec).map_err(invalid)?});
-        let record = json!({"kind":"change_set","schema":1,"workspace":b["workspace"],"repo_id":b["repo_id"],"origin":b["origin"],"id":self.fence.instance,"rev":1,"body":body});
+        let version = self.plan.version();
+        if let Some(r) = self.plan.snapshot {
+            body["baseline"] = json!(r);
+        }
+        let record = json!({"kind":"change_set","schema":version,"workspace":b["workspace"],"repo_id":b["repo_id"],"origin":b["origin"],"id":self.fence.instance,"rev":1,"body":body});
         Ok(Prepared {
             grant: self.grant,
             fence: self.fence,
-            reference: digest("change_set", &record).map_err(invalid)?,
+            reference: digest_version("change_set", &record, version).map_err(invalid)?,
             record,
         })
     }
@@ -150,7 +154,7 @@ impl Context<'_, '_> {
                 Some(decode(b["authority_rev"].clone())?),
             )?
             .2
-            .editor
+            .into_snapshot()
             .ok_or(Error::CorruptData)?;
         let rows=self.tx.query("SELECT path,part,sha256,content FROM clade.candidate_parts WHERE workspace=$1 AND digest=$2 AND epoch=$3 ORDER BY path COLLATE \"C\",part",&[&self.workspace.as_str(),&grant,&fence.epoch])?;
         let mut pieces = rows.iter();
@@ -215,6 +219,83 @@ impl Context<'_, '_> {
         Ok(
             json!({"kind":"sealed","reference":prepared.reference,"candidate_tree":prepared.record["body"]["candidate_tree"],"diff_digest":prepared.record["body"]["diff_digest"]}),
         )
+    }
+    // Recovery checks immutable history without re-granting an expired order.
+    pub(in crate::project::work) fn restore_material(
+        &mut self,
+        reference: &str,
+    ) -> Result<publication::git::Material> {
+        let row=self.tx.query_opt("SELECT s.record,r.result->'execution',a.device,w.bundle,w.digest,a.instance,a.epoch
+            FROM clade.change_sets s JOIN clade.work_orders w USING(workspace,digest)
+            JOIN clade.context_requests r USING(workspace,digest,epoch) JOIN clade.work_attempts a USING(workspace,digest,epoch)
+            WHERE s.workspace=$1 AND s.reference=$2 AND a.status='sealed' AND r.result->>'kind'='collecting'",&[&self.workspace.as_str(),&reference])?.ok_or_else(||invalid("material_unavailable"))?;
+        let record: Value = row.get(0);
+        let b: Value = row.get(3);
+        let grant: &str = row.get(4);
+        let authority = self
+            .work_authority(
+                &decode(b["repo_id"].clone())?,
+                Some(decode(b["authority_rev"].clone())?),
+            )?
+            .2;
+        if digest_version("authority", &authority, work_version(&b)?).map_err(invalid)?
+            != b["authority_digest"]
+        {
+            return refuse("material_unavailable");
+        }
+        let original = self
+            .work_card(
+                &decode(b["order"].clone())?,
+                Purpose::Develop,
+                Some(decode(b["serial"].clone())?),
+            )
+            .map_err(|_| invalid("material_unavailable"))?;
+        if original.hash != grant || original.consumed != ["activate"] {
+            return refuse("material_unavailable");
+        }
+        let fence: Fence = decode(record["body"]["fence"].clone())?;
+        if fence.instance.as_str() != row.get::<_, &str>(5)
+            || fence.epoch != row.get::<_, i64>(6)
+            || digest_version("approval", &b, work_version(&b)?).map_err(invalid)? != grant
+        {
+            return refuse("change_mismatch");
+        }
+        let exec: Execution = decode(row.get(1))?;
+        let mut previous = b["scope_digest"].clone();
+        let events=self.tx.query("SELECT result FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'='consumed' ORDER BY seq",&[&self.workspace.as_str(),&grant,&fence.epoch])?;
+        for (i, event) in events.iter().enumerate() {
+            let result: Value = event.get(0);
+            let m = &result["manifest"];
+            if m["previous"] != previous
+                || m["round"] != i + 1
+                || m["fence"] != json!(fence)
+                || m["development"] != grant
+                || result["consumed"]
+                    != digest_version("consumed", m, work_version(&b)?).map_err(invalid)?
+            {
+                return refuse("material_unavailable");
+            }
+            previous = result["consumed"].clone();
+        }
+        if events.is_empty() || previous != exec.consumed {
+            return refuse("material_unavailable");
+        }
+        let snapshot = self
+            .materials(grant, &fence, &b, exec)
+            .map_err(|e| match e {
+                Error::Refused(_) => invalid("material_unavailable"),
+                other => other,
+            })?;
+        let material = publication::git::Material {
+            base: snapshot.base.clone(),
+            edits: snapshot.bytes.clone(),
+            record,
+        };
+        let rebuilt = snapshot.build(&b, &decode(json!(row.get::<_, &str>(2)))?)?;
+        if rebuilt.reference != reference || rebuilt.record != material.record {
+            return refuse("change_mismatch");
+        }
+        Ok(material)
     }
     pub(in crate::project::work) fn sealed_files(
         &mut self,

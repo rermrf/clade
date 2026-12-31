@@ -3,7 +3,7 @@
 mod provider;
 mod release;
 use crate::{
-    Context, Error, Result, Store, audit, decode, has_holds, knowledge::hash, lock_workspace,
+    Context, Error, Result, Store, audit, decode, has_holds, knowledge::hash, lock_gate,
     model::Content, refuse, runs::report, sql_number,
 };
 use clade_engine::{
@@ -100,7 +100,8 @@ impl Store {
         }
         let mut tx = Self::transaction(&mut self.client)?;
         let ws = self.workspace.as_str();
-        lock_workspace(&mut tx, ws, false)?;
+        let check_only = event["delivery"]["op"] == "check" || event["sent"] == false;
+        lock_gate(&mut tx, ws, false, check_only)?;
         if has_holds(&mut tx, ws)? {
             return Err(Error::Unauthorized);
         }
@@ -495,10 +496,10 @@ impl Context<'_, '_> {
     }
     pub(crate) fn pending_list(&mut self, after: Option<EventId>) -> Result<Value> {
         let rows = self.tx.query(
-            "SELECT intent,run,action FROM (
-               SELECT intent,run,action FROM clade.delivery_dispatches d JOIN clade.delivery_intents USING(workspace,intent)
+            "SELECT intent,run,action,reference FROM (
+               SELECT intent,run,action,NULL::text AS reference FROM clade.delivery_dispatches d JOIN clade.delivery_intents USING(workspace,intent)
                LEFT JOIN clade.delivery_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
-               UNION ALL SELECT i.intent,i.request->>'order',i.action FROM clade.publication_intents i
+               UNION ALL SELECT i.intent,i.request->>'order',i.action,i.reference FROM clade.publication_intents i
                LEFT JOIN clade.publication_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
              ) active WHERE intent>$2 ORDER BY intent LIMIT 101",
             &[
@@ -510,9 +511,9 @@ impl Context<'_, '_> {
             .iter()
             .take(100)
             .map(|r| {
-                json!({
-                    "intent":r.get::<_,&str>(0),"run":r.get::<_,&str>(1),"action":r.get::<_,&str>(2)
-                })
+                let mut entry=json!({"intent":r.get::<_,&str>(0),"run":r.get::<_,&str>(1),"action":r.get::<_,&str>(2)});
+                if let Some(reference)=r.get::<_,Option<&str>>(3){entry["reference"]=json!(reference);}
+                entry
             })
             .collect::<Vec<_>>();
         Ok(json!({"items":items,"more":rows.len()>100}))

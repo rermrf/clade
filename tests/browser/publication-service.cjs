@@ -11,7 +11,8 @@ const remote=join(root,'remote.git');if(!verifying)fs.mkdirSync(remote);
 const safe=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|WINDIR|SYSTEMROOT|TEMP|TMP|PATHEXT)$/i.test(k)));
 const git=(cwd,args,input)=>execFileSync('git',['--no-replace-objects','-c','core.hooksPath=/dev/null','-c','protocol.allow=never',...args],{cwd,input,env:{...safe,GIT_CONFIG_GLOBAL:join(root,'empty'),GIT_CONFIG_NOSYSTEM:'1'},windowsHide:true,timeout:5000,stdio:['pipe','pipe','pipe']});
 const bare=(...args)=>git(remote,args).toString().trim();
-if(!verifying)bare('init','--bare','--object-format=sha256','--initial-branch=main');
+const native=process.env.CLADE_FIXTURE_FORMAT,format=native||'sha256';
+if(!verifying)bare('init','--bare','--object-format='+format,'--initial-branch=main');
 const baseline=repo(root,verifying?'verifier-base':'trusted-base');
 const sha=data=>createHash('sha256').update(data).digest('hex');
 const encode=value=>{
@@ -21,16 +22,17 @@ const encode=value=>{
   if(typeof value==='boolean'||Number.isSafeInteger(value))return String(value);
   throw Error('invalid canonical value');
 };
-const bytes=(kind,value)=>'clade/'+kind+'/v1\n'+encode(value);
+const bytes=(kind,value)=>'clade/'+kind+'/v'+(native&&['diff','git_material','evidence'].includes(kind)?2:1)+'\n'+encode(value);
 const digest=(k,v)=>sha(bytes(k,v));
 const secret=role=>process.env['CLADE_PUBLICATION_'+role];
+const reviews=new Map(),verified=new Map();
 const results=new Map(),calls={};let fault='',branch,pr,check,review;
 const common={repository_id:701,installation:702};
-const gitOid=value=>({algorithm:'sha256',value});
-const zero='0'.repeat(64);
+const gitOid=value=>({algorithm:format,value});
+const zero='0'.repeat(format==='sha1'?40:64);
 const put=(kind,content)=>git(remote,['hash-object','-w','-t',kind,'--stdin'],content).toString().trim();
 if(!verifying){
-for(const path of ['go.sum','private.md',paths[0]]){
+for(const path of ['go.sum','private.md',paths[0],...(native?['.gitignore']:[])]){
   const blob=put('blob',fs.readFileSync(join(baseline.cwd,path)));
   bare('update-index','--add','--cacheinfo','100644',blob,path);
 }
@@ -97,16 +99,29 @@ function runCheck(r,role){
   if(role==='REVIEW'){
     const logs=Object.fromEntries(entries.map(e=>[e.path,'review:'+e.sha256+':'+sha(program)]));
     const observations=entries.map(e=>({path:e.path,sha256:e.sha256,offset:0,decision:fault==='blocked'?'blocked':'clear',log_sha256:sha(logs[e.path])}));
-    return signed('REVIEW_PROOF',{...body,logs,observations,principal:fault==='author'?'author':r.service.principal,session:r.intent});
+    const review=signed('REVIEW_PROOF',{...body,logs,observations,principal:fault==='author'?'author':r.service.principal,session:r.intent});
+    reviews.set(r.reference,digest('review',{blocking:observations.some(o=>o.decision==='blocked'),reviewer:review.body.principal,session:r.intent,observations,proof:digest('review_proof',review)}));
+    return review;
   }
   const now=Date.now(),log='independent:'+JSON.stringify(observations)+':'+r.head.value;
   const rule=r.spec.criteria[0];assert.equal(rule.check.id,'exact-title');
   const result={criterion_id:rule.id,check_ref:rule.check,result_schema_ref:rule.result_schema_ref,actual:{kind:'exit',value:0},exit:0,verdict:'pass',log_ref:'execution',log_sha256:sha(log),elapsed_ms:now-r.started_ms};
-  const evidence={kind:'evidence',schema:1,workspace:'library',repo_id:'local-books',origin:'fixture',rev:1,id:r.intent,body:{...r.inputs,issuer:r.issuer,started_ms:r.started_ms,finished_ms:now,valid_until_ms:Math.min(now+(fault==='short-proof'?500:300000),r.expires_ms),results:[result]}};
+  if(native){
+    const expected=[['base','commit',r.base],['head','commit',r.head],['tree','tree',r.tree]].map(([role,object_kind,oid])=>({
+      role,object_kind,oid,raw_sha256:sha(git(cwd,['cat-file',object_kind,oid.value]))
+    }));
+    assert.deepEqual(r.inputs.git_materials,expected);
+    const materials=[r.reference,r.diff,reviews.get(r.reference),...expected.map(m=>digest('git_material',m))];
+    assert.deepEqual(r.inputs.materials,[...new Set(materials)].sort());
+    assert.deepEqual(r.inputs.previous_evidence,r.action==='ci'?[verified.get(r.reference)]:[]);
+    assert.ok(r.inputs.materials.every(s=>/^[a-f0-9]{64}$/.test(s)));
+  }
+  const evidence={kind:'evidence',schema:native?2:1,workspace:'library',repo_id:'local-books',origin:'fixture',rev:1,id:r.intent,body:{...r.inputs,issuer:r.issuer,started_ms:r.started_ms,finished_ms:now,valid_until_ms:Math.min(now+(fault==='short-proof'?500:300000),r.expires_ms),results:[result]}};
   const statement=digest('evidence',evidence);
   evidence.body.attestation_ref=r.intent;
   const check_id=706+(r.proposal?.serial||1);
   const proof=signed('VERIFY_PROOF',{...body,evidence,statement,attestation:r.intent,logs:{execution:log},app:704,check_id});
+  if(r.action==='verify')verified.set(r.reference,digest('publication_receipt',{record:evidence,proof:digest('evidence_proof',proof),valid_until_ms:evidence.body.valid_until_ms,signature:proof.mac}));
   if(r.action==='ci')fs.writeFileSync(join(root,'check.json'),JSON.stringify({id:check_id,app:704,name:'clade/verify-v2',q:digest('proposal',r.proposal),head:r.head,conclusion:'success',proof:digest('evidence_proof',proof)}));
   return proof;
 }
@@ -141,7 +156,7 @@ function snapshot(){
   state.base=gitOid(bare('rev-parse','refs/heads/main'));
   if(branch)state.ref.head=gitOid(bare('rev-parse','refs/heads/'+branch.branch));
   switch(fault){
-    case 'base':state.base=gitOid('f'.repeat(64));break;
+    case 'base':state.base=gitOid('f'.repeat(format==='sha1'?40:64));break;
     case 'collision':state.ref={head:gitOid(zero)};break;
     case 'closed':state.pulls[0].open=false;break;
     case 'missing':state.pulls[0].files.pop();break;

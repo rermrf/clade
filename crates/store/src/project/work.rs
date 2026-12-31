@@ -1,4 +1,5 @@
 //! One authority transaction per proposal, review, activation or withdrawal.
+pub(crate) mod baselines;
 pub(super) mod context;
 pub(crate) mod publication;
 mod review;
@@ -7,7 +8,7 @@ use super::contracts::invalid;
 use crate::{Context, Error, Result, decode, refuse, sql_number};
 use clade_engine::{
     DocumentRef, EventId, RunId,
-    project::{GitOid, Origin, Purpose, Reference, TrialTarget, digest},
+    project::{GitOid, Origin, Purpose, Reference, TrialTarget, digest, digest_version},
     workflow::{Action, Event, Graph, POLICY, Role, State, Step},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -53,6 +54,13 @@ struct TrialSnapshot {
     parent: Option<String>,
 }
 
+fn work_version(b: &Value) -> Result<u8> {
+    match (b["schema"].as_str(), b["scope"]["editor"].get("snapshot")) {
+        (Some("clade.work.v1"), None) => Ok(1),
+        (Some("clade.work.v2"), Some(r)) if r["schema"] == 2 => Ok(2),
+        _ => Err(Error::CorruptData),
+    }
+}
 fn from_record<T: DeserializeOwned + Serialize>(raw: &str) -> Result<T> {
     let mut parser = serde_json::Deserializer::from_str(raw);
     let value = super::strict(&mut parser).map_err(|_| invalid("invalid_authority"))?;
@@ -79,7 +87,12 @@ impl Vote {
 }
 
 impl Context<'_, '_> {
-    pub(super) fn propose_work(&mut self, p: Proposal, previous: u64) -> Result<Value> {
+    pub(super) fn propose_work(
+        &mut self,
+        p: Proposal,
+        previous: u64,
+        native: bool,
+    ) -> Result<Value> {
         if self.simulated()? {
             return Err(Error::ProfileMismatch);
         }
@@ -99,6 +112,9 @@ impl Context<'_, '_> {
         let serial = self.next_serial(&p.order, Purpose::Develop, previous)?;
         let now = self.now()?;
         let bundle = self.development(&p, serial, now, flow)?;
+        if (work_version(&bundle)? == 2) != native {
+            return refuse("unsupported_version");
+        }
         self.insert_work(&p.order, Purpose::Develop, serial, bundle)
     }
 
@@ -149,7 +165,7 @@ impl Context<'_, '_> {
         serial: i64,
         b: Value,
     ) -> Result<Value> {
-        let hash = digest("approval", &b).map_err(invalid)?;
+        let hash = digest_version("approval", &b, work_version(&b)?).map_err(invalid)?;
         let plan: DocumentRef = decode(b["binding"]["plan"].clone())?;
         let authority: i64 = decode(b["authority_rev"].clone())?;
         let repo: &str = b["repo_id"].as_str().ok_or(Error::CorruptData)?;

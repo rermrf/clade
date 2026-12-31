@@ -35,6 +35,11 @@ pub(crate) async fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     git.current_dir(repo)
         .env_clear()
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .args([
             "--no-replace-objects",

@@ -27,7 +27,7 @@ pub(super) fn configure(reg: &mut Value, vector: &mut Value) {
     spec["criteria"] = json!([item]);
     spec["platform_gates"] = json!(["exact-title"]);
 }
-fn interrupt(lab: &mut Lab) {
+pub(super) fn interrupt(lab: &mut Lab) {
     lab.db.batch_execute("CREATE SEQUENCE public.lose_first;CREATE FUNCTION public.interrupt_first() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('public.lose_first')=1 THEN RAISE EXCEPTION 'interrupt'; END IF; RETURN NEW; END $$; CREATE TRIGGER interrupt_first BEFORE INSERT ON clade.publication_receipts FOR EACH ROW EXECUTE FUNCTION public.interrupt_first()").unwrap();
 }
 #[test]

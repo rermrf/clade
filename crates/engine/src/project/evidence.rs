@@ -1,7 +1,7 @@
 //! Verification only. No issuer, CLI evidence upload, or dispatch path.
 use super::{
     AcceptanceSpec, Component, Kind, Observation, ProjectProfile, Record, Reference, Registry,
-    SAFE_INTEGER, Stage, Validation, digest, ordered,
+    SAFE_INTEGER, Stage, Validation, digest_version, ordered,
 };
 use crate::{CommitId, EventId, RunId, delivery::sha256, device::oid, fixed::Binding};
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,9 @@ impl GitOid {
             GitAlgorithm::Sha1 => 40,
             GitAlgorithm::Sha256 => 64,
         };
-        self.value.as_str().len() == expected && oid(self.value.as_str())
+        self.value.as_str().len() == expected
+            && oid(self.value.as_str())
+            && self.value.as_str().bytes().any(|b| b != b'0')
     }
 }
 
@@ -73,6 +75,19 @@ pub struct CheckResult {
     pub elapsed_ms: u32,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GitMaterial {
+    pub role: String,
+    pub object_kind: String,
+    pub oid: GitOid,
+    pub raw_sha256: String,
+}
+impl GitMaterial {
+    pub fn digest(&self) -> Validation<String> {
+        digest_version("git_material", self, 2)
+    }
+}
 /// Digests identify the exact controlled inputs (e.g. H/T/D and review for a
 /// candidate). The caller must obtain these from the authority, not the report.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -86,6 +101,8 @@ pub struct Inputs {
     pub environment: Option<EventId>,
     pub invocation_id: EventId,
     pub attempt: NonZeroU64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_materials: Option<Vec<GitMaterial>>,
     pub materials: Vec<String>,
     pub previous_evidence: Vec<String>,
 }
@@ -156,10 +173,10 @@ impl Record<EvidenceSet> {
         }
     }
     pub fn statement_digest(&self) -> Validation<String> {
-        digest("evidence", &self.unsigned())
+        digest_version("evidence", &self.unsigned(), self.schema)
     }
     pub fn statement_bytes(&self) -> Validation<Vec<u8>> {
-        super::canonical("evidence", &self.unsigned())
+        super::canonical_version("evidence", &self.unsigned(), self.schema)
     }
 }
 
@@ -182,7 +199,12 @@ impl Verification<'_> {
         let subject = &input.subject;
         let cap = &self.profile.body.selected;
         if evidence.kind != Kind::Evidence
-            || evidence.schema != 1
+            || evidence.schema
+                != if self.expected.git_materials.is_some() {
+                    2
+                } else {
+                    1
+                }
             || evidence.rev != 1
             || evidence.workspace != reg.workspace
             || evidence.repo_id != reg.repo_id
@@ -218,6 +240,32 @@ impl Verification<'_> {
                     .any(|e| e.logical == *name && e.handler_ref == handler.component) => {}
             (None, Stage::Build | Stage::Candidate | Stage::Pr) => (),
             _ => return Err("environment_mismatch"),
+        }
+        if let Some(native) = &input.git_materials {
+            if !matches!(input.stage, Stage::Candidate | Stage::Pr)
+                || native.len() != 3
+                || native[0].oid != subject.base
+                || native[1].oid == subject.base
+                || native[2].oid == subject.base
+                || native[2].oid == native[1].oid
+            {
+                return Err("invalid_materials");
+            }
+            for (m, (role, kind)) in
+                native
+                    .iter()
+                    .zip([("base", "commit"), ("head", "commit"), ("tree", "tree")])
+            {
+                if m.role != role
+                    || m.object_kind != kind
+                    || !m.oid.valid()
+                    || m.oid.algorithm != subject.base.algorithm
+                    || !sha256(&m.raw_sha256)
+                    || !input.materials.contains(&m.digest()?)
+                {
+                    return Err("invalid_materials");
+                }
+            }
         }
         if !ordered(&input.materials, 128, |m| m)
             || (!input.previous_evidence.is_empty()

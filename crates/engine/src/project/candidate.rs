@@ -1,6 +1,8 @@
-//! The first editable profile accepts small SHA-256 Git repositories with a
-//! portable, unfiltered text tree. Object names hash raw Git bytes, not JSON.
-use super::{Budgets, Component, FileOp, GitAlgorithm, GitOid, Toolchain, WriteRule, digest};
+//! Legacy small trees and explicitly versioned native Git snapshots.
+use super::baseline::{BaselineRef, preserved};
+use super::{
+    Budgets, Component, FileOp, GitAlgorithm, GitOid, Toolchain, WriteRule, digest_version,
+};
 use crate::{
     EventId,
     delivery::sha256,
@@ -34,6 +36,8 @@ pub struct Baseline {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EditPlan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<BaselineRef>,
     pub base: GitOid,
     pub base_tree: GitOid,
     pub allowed_reads: Vec<String>,
@@ -157,10 +161,13 @@ pub fn portable(path: &str) -> bool {
 }
 // Check every prefix, including file/directory conflicts and case aliases.
 pub fn paths<'a>(items: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    check_paths(items, false)
+}
+pub fn check_paths<'a>(items: impl IntoIterator<Item = &'a str>, preserve: bool) -> Result<()> {
     let mut dirs = BTreeMap::new();
     let mut files = BTreeSet::new();
     for path in items {
-        if !portable(path) {
+        if !(portable(path) || preserve && preserved(path)) {
             return Err("unsafe_path");
         }
         for (i, _) in path.match_indices('/') {
@@ -178,12 +185,31 @@ pub fn paths<'a>(items: impl IntoIterator<Item = &'a str>) -> Result<()> {
     Ok(())
 }
 pub fn oid(kind: &str, data: &[u8]) -> GitOid {
-    let mut h = Sha256::new();
-    h.update(format!("{kind} {}\0", data.len()));
-    h.update(data);
-    GitOid {
-        algorithm: GitAlgorithm::Sha256,
-        value: hex(&h.finalize()).try_into().expect("hex oid"),
+    GitAlgorithm::Sha256.object(kind, data)
+}
+impl GitAlgorithm {
+    pub fn object(self, kind: &str, data: &[u8]) -> GitOid {
+        let header = format!("{kind} {}\0", data.len());
+        let value = match self {
+            Self::Sha1 => hex(&sha1::Sha1::new()
+                .chain_update(&header)
+                .chain_update(data)
+                .finalize()),
+            Self::Sha256 => hex(&Sha256::new()
+                .chain_update(&header)
+                .chain_update(data)
+                .finalize()),
+        };
+        GitOid {
+            algorithm: self,
+            value: value.try_into().expect("hex oid"),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+        }
     }
 }
 #[derive(Default)]
@@ -192,24 +218,29 @@ struct Tree<'a> {
     dirs: BTreeMap<&'a str, Tree<'a>>,
 }
 impl Tree<'_> {
-    fn id(&self) -> Result<GitOid> {
+    fn id(&self, format: GitAlgorithm, objects: &mut Vec<(GitOid, Vec<u8>)>) -> Result<GitOid> {
         // Git compares a directory as if its final component ended in '/'.
         let mut items = BTreeMap::new();
         for (name, blob) in &self.blobs {
             items.insert(name.to_string(), ("100644", blob.clone()));
         }
         for (name, dir) in &self.dirs {
-            items.insert(format!("{name}/"), ("40000", dir.id()?));
+            items.insert(format!("{name}/"), ("40000", dir.id(format, objects)?));
         }
         let mut bytes = vec![];
         for (key, (mode, id)) in items {
             bytes.extend(format!("{mode} {}\0", key.trim_end_matches('/')).as_bytes());
             bytes.extend(raw_oid(id.value.as_str())?);
         }
-        Ok(oid("tree", &bytes))
+        let id = format.object("tree", &bytes);
+        objects.push((id.clone(), bytes));
+        Ok(id)
     }
 }
 pub fn tree(files: &[File]) -> Result<GitOid> {
+    file_tree(files, GitAlgorithm::Sha256, false)
+}
+pub fn file_tree(files: &[File], format: GitAlgorithm, native: bool) -> Result<GitOid> {
     if files.is_empty() || files.len() > 1024 || !files.windows(2).all(|p| p[0].path < p[1].path) {
         return Err("invalid_tree");
     }
@@ -218,15 +249,23 @@ pub fn tree(files: &[File]) -> Result<GitOid> {
         if f.text.len() > FILE_MAX || f.text.contains('\0') {
             return Err("invalid_file");
         }
-        pairs.push((f.path.as_str(), oid("blob", f.text.as_bytes())));
+        pairs.push((f.path.as_str(), format.object("blob", f.text.as_bytes())));
     }
-    tree_from_blobs(&pairs)
+    Ok(tree_objects(&pairs, format, native)?.0)
 }
 pub fn tree_from_blobs(pairs: &[(&str, GitOid)]) -> Result<GitOid> {
-    paths(pairs.iter().map(|(p, _)| *p))?;
+    Ok(tree_objects(pairs, GitAlgorithm::Sha256, false)?.0)
+}
+pub type TreeObjects = Vec<(GitOid, Vec<u8>)>;
+pub fn tree_objects(
+    pairs: &[(&str, GitOid)],
+    format: GitAlgorithm,
+    native: bool,
+) -> Result<(GitOid, TreeObjects)> {
+    check_paths(pairs.iter().map(|(p, _)| *p), native)?;
     let mut root = Tree::default();
     for (path, blob) in pairs {
-        if !blob.valid() || blob.algorithm != GitAlgorithm::Sha256 {
+        if !blob.valid() || blob.algorithm != format {
             return Err("invalid_blob");
         }
         let mut dir = &mut root;
@@ -237,19 +276,55 @@ pub fn tree_from_blobs(pairs: &[(&str, GitOid)]) -> Result<GitOid> {
         }
         dir.blobs.insert(name, blob.clone());
     }
-    root.id()
+    let mut objects = vec![];
+    let id = root.id(format, &mut objects)?;
+    Ok((id, objects))
 }
 impl EditPlan {
+    pub fn version(&self) -> u8 {
+        if self.snapshot.is_some() { 2 } else { 1 }
+    }
+    pub fn format(&self) -> GitAlgorithm {
+        self.snapshot
+            .as_ref()
+            .map_or(GitAlgorithm::Sha256, |r| r.format)
+    }
+    pub fn target(&self, files: &[File]) -> Result<GitOid> {
+        file_tree(files, self.format(), self.snapshot.is_some())
+    }
     pub fn verify(&self, s: &Baseline) -> Result<()> {
+        if let Some(r) = &self.snapshot {
+            if self.base != r.base || self.base_tree != r.base_tree {
+                return Err("baseline_mismatch");
+            }
+            if self
+                .allowed_reads
+                .iter()
+                .any(|rule| !portable(rule.strip_suffix("/**").unwrap_or(rule)))
+            {
+                return Err("path_denied");
+            }
+            if s.files.len()
+                + self
+                    .writes
+                    .iter()
+                    .filter(|w| !s.files.iter().any(|f| f.path == w.path))
+                    .count()
+                > 1024
+            {
+                return Err("invalid_tree");
+            }
+            r.verify(s)?;
+        }
         if s.model_image != self.model_image
             || !sha256(&s.model_image)
             || !sha256(&self.toolchain.image_digest)
             || self.toolchain.tools != [component(TEST), component(EDITOR)]
-            || self.base != oid("commit", s.commit.as_bytes())
+            || self.base != self.format().object("commit", s.commit.as_bytes())
             || !s
                 .commit
                 .starts_with(&format!("tree {}\n", self.base_tree.value.as_str()))
-            || self.base_tree != tree(&s.files)?
+            || self.base_tree != self.target(&s.files)?
         {
             return Err("baseline_mismatch");
         }
@@ -262,15 +337,19 @@ impl EditPlan {
                 return Err("baseline_mismatch");
             }
         }
-        paths(
+        check_paths(
             s.files.iter().map(|f| f.path.as_str()).chain(
                 self.writes
                     .iter()
                     .filter(|w| !s.files.iter().any(|f| f.path == w.path))
                     .map(|w| w.path.as_str()),
             ),
+            self.snapshot.is_some(),
         )?;
         for w in &self.writes {
+            if !portable(&w.path) {
+                return Err("path_denied");
+            }
             let op = if s.files.iter().any(|f| f.path == w.path) {
                 FileOp::Modify
             } else {
@@ -328,13 +407,13 @@ impl EditPlan {
             }
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        tree(&files)?;
+        self.target(&files)?;
         Ok(files)
     }
 }
 
-fn metadata(file: &File) -> Value {
-    json!({"blob_oid":oid("blob",file.text.as_bytes()),"sha256":hash(file.text.as_bytes()),"bytes":file.text.len(),"mode":"100644"})
+fn metadata(format: GitAlgorithm, file: &File) -> Value {
+    json!({"blob_oid":format.object("blob",file.text.as_bytes()),"sha256":hash(file.text.as_bytes()),"bytes":file.text.len(),"mode":"100644"})
 }
 /// T includes the entire baseline. D excludes storage locators and attempt IDs.
 pub fn difference(
@@ -343,22 +422,24 @@ pub fn difference(
     edits: &Edits,
     repo: &str,
 ) -> Result<(GitOid, String, Vec<Value>)> {
-    let target = tree(&plan.apply(base, edits)?)?;
+    let target = plan.target(&plan.apply(base, edits)?)?;
     let entries = edits
         .edits
         .iter()
         .map(|f| {
-            let mut e = json!({"path":f.path,"op":"add","mode":"100644","after":metadata(f)});
+            let mut e =
+                json!({"path":f.path,"op":"add","mode":"100644","after":metadata(plan.format(),f)});
             if let Some(old) = base.files.iter().find(|v| v.path == f.path) {
                 e["op"] = json!("modify");
-                e["before"] = metadata(old);
+                e["before"] = metadata(plan.format(), old);
             }
             e
         })
         .collect::<Vec<_>>();
-    let diff = digest(
+    let diff = digest_version(
         "diff",
         &json!({"repo_id":repo,"base":plan.base,"base_tree":plan.base_tree,"candidate_tree":target,"entries":entries}),
+        plan.version(),
     )?;
     Ok((target, diff, entries))
 }
@@ -383,6 +464,7 @@ mod tests {
             model_image: model_image.clone(),
         };
         let plan = EditPlan {
+            snapshot: None,
             base,
             base_tree,
             model_image,
@@ -429,6 +511,43 @@ mod tests {
         assert_eq!(plan.apply(&snapshot, &edits), Err("invalid_file"));
         edits.test = "shell".to_owned().try_into().unwrap();
         assert_eq!(plan.apply(&snapshot, &edits), Err("test_denied"));
+
+        let mut native = plan;
+        let (r, _) = BaselineRef::create(
+            "ws".to_owned().try_into().unwrap(),
+            "repo".to_owned().try_into().unwrap(),
+            "trusted".to_owned().try_into().unwrap(),
+            native.base.clone(),
+            &snapshot,
+            hash(b"policy"),
+        )
+        .unwrap();
+        native.snapshot = Some(r);
+        assert_eq!(native.verify(&snapshot), Ok(()));
+        native.allowed_reads.push("src/.private".into());
+        assert_eq!(native.verify(&snapshot), Err("path_denied"));
+        native.allowed_reads.pop();
+        let mut full = snapshot;
+        full.files.extend((0..1023).map(|n| File {
+            path: format!("z{n:04}"),
+            text: "ok".into(),
+        }));
+        native.base_tree = tree(&full.files).unwrap();
+        full.commit = format!("tree {}\n\nfull\n", native.base_tree.value.as_str());
+        native.base = oid("commit", full.commit.as_bytes());
+        native.snapshot = Some(
+            BaselineRef::create(
+                "ws".to_owned().try_into().unwrap(),
+                "repo".to_owned().try_into().unwrap(),
+                "trusted".to_owned().try_into().unwrap(),
+                native.base.clone(),
+                &full,
+                hash(b"policy"),
+            )
+            .unwrap()
+            .0,
+        );
+        assert_eq!(native.verify(&full), Err("invalid_tree"));
     }
     #[test]
     fn portable_tree_and_part_bounds() {

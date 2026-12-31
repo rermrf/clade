@@ -1,13 +1,14 @@
 # All suites run in a disposable Compose project, never in the dev database.
 [CmdletBinding()]
 param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
-    [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker,
+    [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker, [switch]$NativeHandoff,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$PeerImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$EditorImage,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')][string]$Peer)
 if (@($M1,$M2,$M3,$M4,$M5 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
 if ($EditorImage -and !$PeerDocker) { throw 'EditorImage requires -PeerDocker' }
 if ($PeerImage -and !$PeerDocker) { throw 'PeerImage requires -PeerDocker' }
+if ($NativeHandoff -and (!$M3 -or $ContextIndex)) { throw 'NativeHandoff requires -M3 without -ContextIndex' }
 if ($ContextIndex -and !$M3) { throw 'ContextIndex requires -M3' }
 if ($Handoff -and !$M4) { throw 'Handoff requires -M4' }
 if ($PeerDocker -and (!$Handoff -or $PSBoundParameters.ContainsKey('Peer'))) { throw 'PeerDocker requires -M4 -Handoff without -Peer' }
@@ -53,7 +54,7 @@ if ($M4) {
     $settings.CLADE_M4_HANDOFF = if ($Handoff) { 'yes' } else { '' }
 }
 if ($M3) {
-    $settings.CLADE_M4_HANDOFF = ''
+    $settings.CLADE_M4_HANDOFF = if ($NativeHandoff) { 'yes' } else { '' }
     $settings.CLADE_DOCKER_ENDPOINT=$endpoint
     $settings.CLADE_MODEL_IMAGE=''
     $settings.CLADE_TEST_IMAGE=''
@@ -80,6 +81,28 @@ $previous = @{}
 $builtEditor = $false
 $builtPeer = $false
 $builtDelivery = $false
+function Invoke-LegacyPeer([string]$Case, [string]$Marker) {
+    $result = @("docker:$peerId" | cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m3 -- $Case --exact --ignored --nocapture --test-threads=1)
+    $status = $LASTEXITCODE
+    Write-Output $result
+    if ($status -or !($result -cmatch '^test result: ok\. 1 passed; 0 failed;') -or !($result -cmatch $Marker)) {
+        throw "Legacy peer did not verify $Case"
+    }
+}
+function Invoke-NativeHandoff([string]$Selection) {
+    $case = 'work::native::native_proofs_and_recovery'
+    $mode = if ($PeerDocker) { 'docker-peer' } else { 'local-rehearsal' }
+    $seen = @()
+    $Selection | cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m3 -- $case --exact --ignored --nocapture --test-threads=1 |
+        ForEach-Object {
+            Write-Output $_
+            if ($_ -cmatch '^PASS: G1 verified (docker-peer|local-rehearsal) (sha1|sha256)$') {
+                $seen += "$($Matches[1]):$($Matches[2])"
+            }
+        }
+    # Cargo also returns zero for a stale --exact filter. Require both verified runs.
+    if ($LASTEXITCODE -or ($seen -join ',') -cne "$($mode):sha1,$($mode):sha256") { throw 'G1 native candidate handoff failed' }
+}
 function Build-PeerBinary([string[]]$CargoArgs) {
     $artifacts = @(cargo @CargoArgs --locked --target-dir target/m1-integration --target x86_64-unknown-linux-musl -p clade-runner --message-format json-render-diagnostics |
         ForEach-Object {
@@ -168,10 +191,9 @@ try {
         if ($LASTEXITCODE) { throw 'M4 integration failed' }
         if ($PeerDocker) {
             # Like the M4 selector, never infer Docker access from inherited settings.
-            "docker:$peerId" | cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m3 -- work::context::leased_sections_and_recorded_turns --exact --ignored --nocapture --test-threads=1
-            if ($LASTEXITCODE) { throw 'Context peer verification failed' }
-            "docker:$peerId" | cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m3 -- work::candidate::editor_seals_one_reconstructible_tree --exact --ignored --nocapture --test-threads=1
-            if ($LASTEXITCODE) { throw 'Candidate peer verification failed' }
+            Invoke-LegacyPeer 'work::context::leased_sections_and_recorded_turns' 'PASS: clade\.device\.v2 distinct engines'
+            Invoke-LegacyPeer 'work::candidate::editor_seals_one_reconstructible_tree' 'PASS: offline verification after both peer roots removed'
+            Invoke-NativeHandoff "docker:$peerId"
         }
         if ($Handoff) {
             node --test tests/browser/handoff.test.cjs
@@ -204,6 +226,10 @@ try {
         $env:CLADE_TEST_IMAGE=$testImage.Substring(7)
         cargo build --locked --target-dir target/m1-integration -p clade-runner
         if ($LASTEXITCODE) { throw 'Reader build failed' }
+        if ($NativeHandoff) {
+            Invoke-NativeHandoff 'local'
+            return
+        }
         cargo test --locked --target-dir target/m1-integration --test postgres_m3 -- --ignored --nocapture --test-threads=1
         if ($LASTEXITCODE) { throw 'M3 integration failed' }
         return

@@ -24,7 +24,7 @@ async fn run() -> Result<(), &'static str> {
     let [action, path] = args.as_slice() else {
         return Err("usage");
     };
-    if action != "once" && action != "watch" && action != "context" {
+    if action != "native-once" && action != "once" && action != "watch" && action != "context" {
         return Err("usage");
     }
     if std::fs::metadata(path)
@@ -50,6 +50,14 @@ async fn run() -> Result<(), &'static str> {
         println!("{result}");
         return Ok(());
     }
+    let client = if action == "native-once" {
+        if cap.model.as_str() != clade_engine::project::candidate::EDITOR {
+            return Err("invalid_editor");
+        }
+        client.native_snapshot()
+    } else {
+        client
+    };
     let repo = PathBuf::from(setting("CLADE_DEVICE_REPO")?);
     let root = PathBuf::from(setting("CLADE_DEVICE_ROOT")?);
     let host = setting("CLADE_DOCKER_ENDPOINT")?;
@@ -74,16 +82,16 @@ async fn run() -> Result<(), &'static str> {
         };
         let delay = match attempt {
             Ok(result) => {
-                if result["idle"] != true || action == "once" {
+                if result["idle"] != true || action != "watch" {
                     println!("{result}");
                 }
-                if action == "once" {
+                if action != "watch" {
                     return Ok(());
                 }
                 failures = 0;
                 5
             }
-            Err(error) if action == "once" => return Err(error),
+            Err(error) if action != "watch" => return Err(error),
             Err("interrupted") => return Ok(()),
             Err(error @ ("device_busy" | "lease_lost" | "timeout")) => {
                 if error != "device_busy" {

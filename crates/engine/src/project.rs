@@ -10,6 +10,7 @@ pub struct Draft {
 
 mod acceptance;
 mod approval;
+pub mod baseline;
 pub mod candidate;
 mod canonical;
 mod evidence;

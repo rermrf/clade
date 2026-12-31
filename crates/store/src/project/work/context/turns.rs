@@ -53,7 +53,10 @@ impl Context<'_, '_> {
             &[&self.workspace.as_str(),&l.hash,&l.fence.epoch])?;
         if let Some(row) = row {
             let v: Value = row.get(0);
-            if digest("consumed", &v["manifest"]).map_err(invalid)? != v["consumed"] {
+            if digest_version("consumed", &v["manifest"], work_version(&l.bundle)?)
+                .map_err(invalid)?
+                != v["consumed"]
+            {
                 return Err(Error::CorruptData);
             }
             return Ok((
@@ -95,14 +98,14 @@ impl Context<'_, '_> {
             let v:Value=row.get(0);
             nominations.push(json!({"generation":v["generation"],"model":v["model"],"degradation":v["degradation"],"hits":v["hits"]}));
         }
-        let manifest = json!({"schema":"clade.work.v1","purpose":"develop","role":if l.scope()["editor"].is_object(){"editor"}else{"reader"},"origin":l.bundle["origin"],
+        let manifest = json!({"schema":l.bundle["schema"],"purpose":"develop","role":if l.scope()["editor"].is_object(){"editor"}else{"reader"},"origin":l.bundle["origin"],
             "workspace":self.workspace,"repo_id":l.bundle["repo_id"],"development":l.hash,"scope":l.bundle["scope_digest"],
             "access_epoch":l.scope()["access_epoch"],"previous":previous,"device":l.device,"fence":l.fence,
             "thread_ref":l.fence.instance,"round":round,"tokenizer_ref":l.scope()["tokenizer_ref"],"model":l.reader.capability.model,
             "inputs":inputs.iter().map(|p|&p.reference).collect::<Vec<_>>(),"reads":reads,"nominations":nominations,
             "usage":usage,"wire_bytes":wire.len(),"wire_sha256":hash(wire.as_bytes())});
         Ok(
-            json!({"kind":"consumed","consumed":digest("consumed",&manifest).map_err(invalid)?,"manifest":manifest}),
+            json!({"kind":"consumed","consumed":digest_version("consumed",&manifest,work_version(&l.bundle)?).map_err(invalid)?,"manifest":manifest}),
         )
     }
 }

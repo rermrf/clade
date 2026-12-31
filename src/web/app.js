@@ -255,14 +255,14 @@ function canonical(v) {
   if (typeof v==='boolean'||Number.isSafeInteger(v)) return String(v);
   throw new Error('target_mismatch');
 }
-async function checksum(kind,v) {
-  const bytes=new TextEncoder().encode('clade/'+kind+'/v1\n'+canonical(v));
+async function checksum(kind,v,version=1) {
+  const bytes=new TextEncoder().encode('clade/'+kind+'/v'+version+'\n'+canonical(v));
   const digest=await crypto.subtle.digest('SHA-256',bytes);
   return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('');
 }
 async function matchingWork(c,key) {
   const b=c.bundle;
-  if (b?.schema!=='clade.work.v1' || b.workspace!==user.workspace || b.order!==key.order || b.action!==key.action ||
+  if (!['clade.work.v1','clade.work.v2'].includes(b?.schema) || b.workspace!==user.workspace || b.order!==key.order || b.action!==key.action ||
       !Object.hasOwn(purposes,b.action) || !b.scope?.mandatory?.length || !b.paths?.length ||
       (b.action!=='develop' && ((!b.publication && b.origin!=='fixture') || b.target?.action!==b.action)) ||
       !c.profile || !c.acceptance || !c.design || !c.plan || !c.sources?.length) return false;
@@ -277,7 +277,9 @@ async function matchingWork(c,key) {
     if (!revision || canonical(b.binding[key])!==canonical(revision.doc) ||
         await checksum('revision',c[key])!==revision.content_digest) return false;
   }
-  return await checksum('approval',b)===c.digest && await checksum('scope',b.scope)===b.scope_digest &&
+  const version=b.schema==='clade.work.v2'?2:1;
+  if ((version===2)!==(b.scope.editor?.snapshot?.schema===2)) return false;
+  return await checksum('approval',b,version)===c.digest && await checksum('scope',b.scope,version)===b.scope_digest &&
     await checksum('profile',c.profile)===b.profile.digest && await checksum('acceptance',c.acceptance)===b.acceptance.digest;
 }
 function expireWork() {
@@ -305,6 +307,7 @@ async function openWork(key) {
   const cells=[['动作',workLabel(a,t,b)],['来源',b.origin+' · '+b.repo_id],['仓库',b.repository],
     ['提案',b.order+' · #'+b.serial],['作者',b.author],['基线',b.base.value],['写入路径',b.paths.join('\n')],
     ['风险',b.risk],['成本',b.cost],['截止',new Date(b.expires_at).toISOString()],['范围 SHA-256',b.scope_digest],['审批包 SHA-256',c.digest]];
+  if (b.schema==='clade.work.v2') cells.push(['Git 格式',b.base.algorithm],['完整清单 SHA-256',b.scope.editor.snapshot.manifest_sha256]);
   if (b.restricted) {
     root.append(el('p','仅为已封存候选续签未完成的本地取证，不重新授予设备权限。','danger'));
     cells.push(['封存摘要',b.restricted.reference],['未完成取证',b.restricted.remaining.join('、')]);

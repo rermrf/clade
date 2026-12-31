@@ -90,7 +90,8 @@ enum Write {
     Work(EventId),
 }
 
-const STORAGE_VERSION: i32 = 11;
+const STORAGE_VERSION: i32 = 12;
+pub use project::work::baselines::Command as BaselineCommand;
 pub use project::work::publication::Command as PublicationCommand;
 
 pub struct Store {
@@ -130,8 +131,25 @@ fn check_installation(tx: &mut Transaction<'_>, simulation: bool, migrating: boo
 }
 
 fn lock_workspace(tx: &mut Transaction<'_>, ws: &str, simulation: bool) -> Result<()> {
+    lock_gate(tx, ws, simulation, false)
+}
+// Only exact pending queries and reconciliation of existing dispatches may
+// cross a closed gate. This never authorizes preparing or sending an action.
+fn lock_gate(tx: &mut Transaction<'_>, ws: &str, simulation: bool, check_only: bool) -> Result<()> {
     check_installation(tx, simulation, false)?;
-    lock_owner(tx, ws)
+    lock_owner(tx, ws)?;
+    if check_only
+        && tx
+            .query_opt(
+                "SELECT FROM clade.snapshot_gate WHERE workspace=$1 AND frozen",
+                &[&ws],
+            )?
+            .is_some()
+    {
+        return Ok(());
+    }
+    if tx.query_opt("SELECT 1 FROM clade.snapshot_gate g JOIN pg_database d ON d.oid=g.database_oid AND d.datname=g.database_name WHERE g.workspace=$1 AND NOT g.frozen AND d.datname=current_database()",&[&ws])?.is_none(){return refuse("recovery_required");}
+    Ok(())
 }
 
 fn lock_owner(tx: &mut Transaction<'_>, ws: &str) -> Result<()> {
@@ -241,6 +259,9 @@ impl Store {
         if storage < 11 {
             tx.batch_execute(include_str!("../migrations/011.sql"))?;
         }
+        if storage < 12 {
+            tx.batch_execute(include_str!("../migrations/012.sql"))?;
+        }
         check_installation(&mut tx, self.simulation, false)?;
         tx.commit()?;
         Ok(
@@ -262,7 +283,12 @@ impl Store {
         }
         let mut tx = Self::transaction(&mut self.client)?;
         let ws = self.workspace.as_str();
-        lock_workspace(&mut tx, ws, self.simulation)?;
+        lock_gate(
+            &mut tx,
+            ws,
+            self.simulation,
+            matches!(query, Query::Pending { .. }),
+        )?;
         let mut ctx = Context {
             tx: &mut tx,
             workspace: &self.workspace,
@@ -378,7 +404,7 @@ impl Store {
                 // ':' is outside EventId's alphabet; no legacy caller can alias this key.
                 let key = format!(
                     "{}:{}:{}",
-                    project::SCHEMA,
+                    r.protocol(),
                     knowledge::hash(actor.as_bytes()),
                     r.id().as_str()
                 );

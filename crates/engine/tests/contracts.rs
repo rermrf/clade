@@ -139,6 +139,7 @@ impl Vector {
             environment: Some(id("preview")),
             invocation_id: id("run-1"),
             attempt: 1.try_into().unwrap(),
+            git_materials: None,
             materials: vec!["4".repeat(64)],
             previous_evidence: vec!["5".repeat(64)],
         };
@@ -521,4 +522,99 @@ fn git_identity_checks_algorithm_even_when_expected_matches_input() {
     assert_eq!(verify(&e), Err("evidence_mismatch"));
     e.body.statement.inputs.subject.base.value = "a".repeat(64).try_into().unwrap();
     assert_eq!(verify(&e), Ok(()));
+}
+
+#[test]
+fn native_evidence_binds_version_roles_and_git_format() {
+    for (stage, format, width) in [
+        (Stage::Candidate, GitAlgorithm::Sha1, 40),
+        (Stage::Pr, GitAlgorithm::Sha256, 64),
+    ] {
+        let mut v = vectors().remove(2);
+        for cap in [&mut v.registry.body.allowed, &mut v.profile.body.selected] {
+            cap.handlers[0].stage = stage;
+            cap.environments.clear();
+        }
+        for check in &mut v.registry.body.checks {
+            check.stages = vec![stage];
+        }
+        for criterion in &mut v.acceptance.body.criteria {
+            criterion.stages = vec![stage];
+        }
+        v.profile.body.policy_ref = v.registry.reference().unwrap();
+        v.acceptance.body.profile = v.profile.reference().unwrap();
+        v.reference = v.acceptance.reference().unwrap();
+        let mut e = v.statement();
+        e.schema = 2;
+        let input = &mut e.body.statement.inputs;
+        input.stage = stage;
+        input.environment = None;
+        let items = [
+            ("base", "commit", "a"),
+            ("head", "commit", "b"),
+            ("tree", "tree", "c"),
+        ]
+        .map(|(role, kind, symbol)| GitMaterial {
+            role: role.into(),
+            object_kind: kind.into(),
+            oid: GitOid {
+                algorithm: format,
+                value: symbol.repeat(width).try_into().unwrap(),
+            },
+            raw_sha256: "1".repeat(64),
+        });
+        input.subject.base = items[0].oid.clone();
+        input.materials = items.iter().map(|m| m.digest().unwrap()).collect();
+        input.materials.sort();
+        input.git_materials = Some(items.to_vec());
+        let frozen = input.clone();
+        {
+            let mut changed = e.clone();
+            let i = &mut changed.body.statement.inputs;
+            if i.stage == Stage::Pr {
+                i.previous_evidence.clear();
+            } else {
+                i.materials.push("f".repeat(64));
+            }
+            assert_eq!(
+                v.gate(&frozen, &[id("author")])
+                    .verify(&changed, &Witness::for_record(&changed)),
+                Err("evidence_mismatch")
+            );
+        }
+        let check = |e: &Record<EvidenceSet>| {
+            v.gate(&e.body.statement.inputs, &[id("author")])
+                .verify(e, &Witness::for_record(e))
+        };
+        assert_eq!(check(&e), Ok(()));
+        assert!(
+            e.statement_bytes()
+                .unwrap()
+                .starts_with(b"clade/evidence/v2\n")
+        );
+        assert_ne!(
+            e.reference().unwrap().digest,
+            digest("evidence", &e).unwrap()
+        );
+        for fault in 0..6 {
+            let mut wrong = e.clone();
+            let i = &mut wrong.body.statement.inputs;
+            let native = i.git_materials.as_mut().unwrap();
+            match fault {
+                0 => wrong.schema = 1,
+                1 => native[1].object_kind = "tree".into(),
+                2 => native.swap(1, 2),
+                3 => i.materials[0] = "0".repeat(40),
+                4 => {
+                    native[2].oid.algorithm = if width == 40 {
+                        GitAlgorithm::Sha256
+                    } else {
+                        GitAlgorithm::Sha1
+                    }
+                }
+                _ => i.materials[0] = digest("git_material", &native[0]).unwrap(),
+            }
+            assert!(check(&wrong).is_err(), "fault {fault}");
+        }
+    }
 }

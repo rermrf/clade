@@ -7,6 +7,7 @@ const {randomBytes,createHash}=require('node:crypto');
 const {repo}=require('./candidate-repo.cjs');
 const {run,layout,wait,post}=require('./review.cjs');
 const sha=b=>createHash('sha256').update(b).digest('hex');
+const format=process.env.CLADE_FIXTURE_FORMAT;
 const safe=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|WINDIR|SYSTEMROOT|TEMP|TMP|PATHEXT)$/i.test(k)));
 module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,three,clickSign,challenge})=>{
   const root=process.env.CLADE_PUBLICATION_ROOT,cli=process.env.CLADE_EXEC;
@@ -25,7 +26,7 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
   function start(checker){
     const allowed=checker?['READ','REVIEW','VERIFY','CI','VERIFY_PROOF','REVIEW_PROOF']:['READ','PR','REF'];
     const keys=Object.fromEntries(allowed.map(k=>['CLADE_PUBLICATION_'+k,credentials['CLADE_PUBLICATION_'+k]]));
-    const child=fork(join(__dirname,'publication-service.cjs'),checker?['--checker']:[],{env:{...safe,...keys,CLADE_PUBLICATION_ROOT:root,...(checker?{CLADE_TEST_IMAGE:test,CLADE_DOCKER_ENDPOINT:host}:{})},windowsHide:true,stdio:['ignore','ignore','inherit','ipc']});
+    const child=fork(join(__dirname,'publication-service.cjs'),checker?['--checker']:[],{env:{...safe,...keys,CLADE_FIXTURE_FORMAT:format,CLADE_PUBLICATION_ROOT:root,...(checker?{CLADE_TEST_IMAGE:test,CLADE_DOCKER_ENDPOINT:host}:{})},windowsHide:true,stdio:['ignore','ignore','inherit','ipc']});
     const closed=once(child,'close');
     const response=async()=>(await once(child,'message',{signal:AbortSignal.timeout(12000)}))[0];
     return {ready:response(),async control(msg){const p=response();child.send(msg);return p;},async close(){child.kill();await closed;}};
@@ -39,19 +40,41 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
     binding.local_port=(await provider.ready).port;checker=start(true);binding.checker_port=(await checker.ready).port;
     await checkpoint('binding '+JSON.stringify(binding));
     const token=run(['device-add','reader-a','fixtures/m5-5/editor-cap.json']).token;
+    const handoff=process.argv.length>2;
+    if(handoff)assert.ok(['work_native','work_wide'].includes(process.env.CLADE_PG_DATABASE) && format);
+    const second=handoff?run(['device-add','reader-b','fixtures/m5-5/editor-cap.json']).token:undefined;
     const renewal=process.env.CLADE_PG_DATABASE==='work_renew';
     const elapsed=process.env.CLADE_PG_DATABASE==='work_elapsed',reconcile=process.env.CLADE_PG_DATABASE==='work_reconcile';
     if(renewal||elapsed)propose(get().bundle.serial);
     await sign();
-    const device=repo(root,'device');const scratch=join(root,'scratch');fs.mkdirSync(scratch);
-    const agent=spawnSync(join(dirname(cli),'clade-agentd.exe'),['once','fixtures/m5-5/editor-cap.json'],{encoding:'utf8',windowsHide:true,timeout:50000,env:{...safe,CLADE_DEVICE_REPO:device.cwd,CLADE_DEVICE_ROOT:scratch,CLADE_DOCKER_ENDPOINT:host,CLADE_DEVICE_PORT:new URL(url).port,CLADE_DEVICE_TOKEN:token,CLADE_MODEL_IMAGE:model,CLADE_TEST_IMAGE:test}});
-    assert.equal(agent.status,0,agent.stderr);const receipt=JSON.parse(agent.stdout);
-    assert.equal(receipt.status,'sealed');
-    // No writer, checker or service can fall back to the device's workspace.
-    for(const dir of [device.cwd,scratch]){
-      assert.equal(dirname(dir),root);assert.ok(!fs.lstatSync(dir).isSymbolicLink());fs.rmSync(dir,{recursive:true,maxRetries:3});
+    let receipt,base;
+    const daemon=join(dirname(cli),process.platform==='win32'?'clade-agentd.exe':'clade-agentd');
+    if(handoff){
+      const capability=require('../../fixtures/m5-5/editor-cap.json');
+      const poll={op:'candidate.poll',capability,model_image:model,test_image:test};
+      ({receipt,base}=await require('./candidate-peer.cjs')({url,a:token,b:second,get,poll,daemon,native:format}));
+      // Both peer processes and their independent roots are gone before verification.
+    }else{
+      const device=repo(root,'device');const scratch=join(root,'scratch');fs.mkdirSync(scratch);
+      const agent=spawnSync(daemon,[format?'native-once':'once','fixtures/m5-5/editor-cap.json'],{encoding:'utf8',windowsHide:true,timeout:50000,env:{...safe,CLADE_DEVICE_REPO:device.cwd,CLADE_DEVICE_ROOT:scratch,CLADE_DOCKER_ENDPOINT:host,CLADE_DEVICE_PORT:new URL(url).port,CLADE_DEVICE_TOKEN:token,CLADE_MODEL_IMAGE:model,CLADE_TEST_IMAGE:test}});
+      assert.equal(agent.status,0,agent.stderr);receipt=JSON.parse(agent.stdout);
+      base=device.base;
+      assert.equal(receipt.status,'sealed');
+      // No writer, checker or service can fall back to the device's workspace.
+      for(const dir of [device.cwd,scratch]){
+        assert.equal(dirname(dir),root);assert.ok(!fs.lstatSync(dir).isSymbolicLink());fs.rmSync(dir,{recursive:true,maxRetries:3});
+      }
     }
     const reference=receipt.reference,order='work-1',key={reference,order};
+    if(format){
+      const verified=project('query','candidate.verify',key);
+      assert.equal(verified.record.schema,2);
+      const object=project('query','candidate.object',{...key,key:verified.record.body.entries[0].after.content.key});
+      assert.equal(sha(object.text),object.object.sha256);
+      assert.equal(project('query','publication.get',key).reference,reference);
+      const old=spawnSync(cli,['query','-'],{input:JSON.stringify({schema:'clade.project.v1',workspace:'library',op:'candidate.verify',payload:key}),encoding:'utf8',windowsHide:true});
+      assert.equal(JSON.parse(old.stderr).error.code,'unsupported_version');
+    }
     function publish(op,approval,expected,previous,omit){
       const vars={...process.env,...credentials};if(omit)delete vars[omit];
       const r=spawnSync(cli,['publish','-'],{windowsHide:true,encoding:'utf8',timeout:50000,input:JSON.stringify({...key,op,approval,previous}),env:vars});
@@ -102,14 +125,59 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
     }
     publish('materialize',undefined,'invalid_configuration',undefined,'CLADE_PUBLICATION_ROOT');assert.deepEqual(pending(),[]);
     publish('materialize',undefined,'database_error');assert.equal(pending()[0].action,'materialize');
-    publish('materialize',undefined,'possibly_sent');
-    const h=publish('check');assert.deepEqual(publish('materialize'),h);
+    // The first write has happened but its receipt transaction was interrupted.
+    // Compare actual objects before and after check, not just the intent count.
     const git=(...args)=>execFileSync('git',args,{cwd:join(root,reference),env:safe,windowsHide:true,timeout:5000}).toString();
-    assert.equal(git('rev-list','--parents','-1',h.head.value).trim(),h.head.value+' '+device.base);
+    const commits=()=>git('cat-file','--batch-all-objects','--batch-check=%(objecttype) %(objectname)')
+      .trim().split('\n').filter(line=>line.startsWith('commit ')).map(line=>line.slice(7)).sort();
+    const original=commits();
+    assert.equal(original.length,2);assert.ok(original.includes(base));
+    const firstHead=original.find(id=>id!==base);
+    assert.ok(firstHead);
+    publish('materialize',undefined,'possibly_sent');
+    if(['work_frozen','work_missing'].includes(process.env.CLADE_PG_DATABASE)){
+      const missing=process.env.CLADE_PG_DATABASE==='work_missing';
+      if(missing){publish('check');await control('lost');publish('review',undefined,'outcome_unknown');}
+      const admin=(body,error)=>{
+        const p=spawnSync(cli,['baseline','-'],{env:{...process.env,...credentials},input:JSON.stringify(body),encoding:'utf8',windowsHide:true,timeout:45000});
+        assert.equal(p.status,error?2:0,p.stderr);const r=JSON.parse(error?p.stderr:p.stdout);
+        assert.equal(r.error,error);return r.result;
+      };
+      const gate=admin({op:'freeze'});
+      const reopen={op:'resume',generation:gate.generation,reconciliation:sha('test-only')};
+      assert.equal(pending().length,1);assert.equal(pending()[0].reference,reference);assert.equal(pending()[0].run,order);admin(reopen,'possibly_sent');
+      publish('materialize',undefined,'recovery_required');
+      if(missing){
+        await control('self-review');publish('check',undefined,'not_independent');
+        await control('no-log');publish('check',undefined,'missing_review');
+        assert.equal(pending().length,1);await control('');
+      }
+      assert.equal(publish('check').historical,true);
+      assert.equal(pending().length,0);publish('check',undefined,'not_pending');
+      assert.equal(admin(reopen).frozen,false);
+      publish('materialize',undefined,'not_approved');
+      console.log('PASS: frozen archive only reconciled the original H; old grant remains revoked');return;
+    }
+    const h=publish('check');assert.deepEqual(publish('materialize'),h);
+    assert.deepEqual(commits(),original);assert.equal(h.head.value,firstHead);
+    assert.equal(git('rev-list','--parents','-1',h.head.value).trim(),h.head.value+' '+base);
     assert.equal(git('rev-parse',h.head.value+'^{tree}').trim(),receipt.tree.value);
-    assert.equal(git('diff','--full-index','--no-renames',device.base,h.head.value),h.difference);
+    assert.equal(git('diff','--full-index','--no-renames',base,h.head.value),h.difference);
     assert.equal(h.diff,receipt.diff);assert.equal(git('cat-file','commit',h.head.value),h.commit);
     console.log('PASS: independent H and readable Git diff from sealed objects only',reference,h.head.value,h.tree.value,h.diff);
+    if(format){
+      assert.equal(h.head.algorithm,format);
+      const raw=git('diff-tree','-r','--raw','-z','--no-abbrev','--no-renames','--no-commit-id',base,firstHead);
+      const zero='0'.repeat(format==='sha1'?40:64);
+      const paths=require('./candidate-repo.cjs').paths;
+      const oid=(ref,path)=>git('rev-parse',ref+':'+path).trim();
+      const old=oid(base,paths[0]);
+      assert.equal(raw,':100644 100644 '+old+' '+oid(firstHead,paths[0])+' M\0'+paths[0]+'\0'+
+        ':000000 100644 '+zero+' '+oid(firstHead,paths[1])+' A\0'+paths[1]+'\0');
+      assert.equal(sha(raw),h.raw_sha256);
+      assert.equal(git('cat-file','blob',h.head.value+':.gitignore'),'ignored\n');
+      assert.equal(get().bundle.schema,'clade.work.v2');
+    }
     publish('publish_ref','0'.repeat(64),'not_found');
     await control('lost');publish('review',undefined,'outcome_unknown');
     await control('self-review');publish('check',undefined,'not_independent');
@@ -146,7 +214,42 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
       await control(fault);publish('snapshot',undefined,code);
     }
     await control('');let q=publish('snapshot');assert.equal(q.number,42);
-    assert.equal(publish('ci').check_id,707);
+    const ci=publish('ci');assert.equal(ci.check_id,707);
+    if(format){
+      assert.equal(ci.record.schema,2);
+      assert.equal(ci.record.body.git_materials.length,3);
+      function checkArchive(error){
+        const p=spawnSync(cli,['baseline','-'],{env:{...process.env,...credentials},input:JSON.stringify({op:'verify_all'}),encoding:'utf8',windowsHide:true,timeout:45000});
+        assert.equal(p.status,error?2:0,p.stderr);const r=JSON.parse(error?p.stderr:p.stdout);
+        if(error)assert.equal(r.error,error);else assert.equal(r.result.sealed,1);
+      }
+      checkArchive();
+      for(const fault of ['activation','authority','part','consumed','proposal']){
+        await checkpoint('archive '+fault);
+        checkArchive('material_unavailable');
+        await checkpoint('archive restore-'+fault);
+        checkArchive();
+      }
+      const cache=join(root,reference),lost=join(root,'unavailable');
+      assert.equal(dirname(cache),root);assert.ok(!fs.lstatSync(cache).isSymbolicLink());
+      fs.renameSync(cache,lost);
+      try {
+        checkArchive('material_unavailable');
+        const wrong=format==='sha1'?'sha256':'sha1';
+        execFileSync('git',['init','--bare','--template=','--object-format='+wrong,'--initial-branch=main',cache],{env:safe,windowsHide:true,timeout:5000});
+        assert.equal(git('rev-parse','--show-object-format').trim(),wrong);
+        checkArchive('material_unavailable');
+      } finally {
+        if(fs.existsSync(cache)){
+          assert.equal(fs.realpathSync(cache),cache);assert.equal(dirname(cache),root);
+          fs.renameSync(cache,join(root,'wrong-format'));
+        }
+        fs.renameSync(lost,cache);
+      }
+      checkArchive();
+      console.log('PASS: native Candidate/PR proof',format,ci.record.body.git_materials.map(m=>m.role));
+      return;
+    }
     publish('evidence',undefined,'missing_review');
     apply('merge.request',key,0,'evidence_required');
     await control('approve');
@@ -182,7 +285,7 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
     }
     const facts=await control('');const permit=publish('authorize',merge.digest);
     assert.equal(permit.merge_sent,false);publish('authorize',merge.digest,'approval_used');
-    assert.equal(facts.main,device.base);assert.deepEqual(facts.calls,{review:1,verify:1,publish_ref:1,create_pr:1,ci:5});
+    assert.equal(facts.main,base);assert.deepEqual(facts.calls,{review:1,verify:1,publish_ref:1,create_pr:1,ci:5});
     assert.deepEqual(get('merge').consumed,['merge']);
     assert.equal(project('query','publication.get',key).permit.digest,permit.permit);
     apply('work.withdraw',{order,action:'submit_pr',digest:prOnly.digest,reason:'stop'},prOnly.bundle.serial);

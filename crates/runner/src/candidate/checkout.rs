@@ -3,8 +3,8 @@ use crate::worktree::git;
 use clade_engine::{
     fixed::covers,
     project::{
-        FileOp, GitAlgorithm, GitOid,
-        candidate::{FILE_MAX, File, TEST, oid, paths, tree_from_blobs},
+        FileOp, GitOid,
+        candidate::{FILE_MAX, File, TEST, check_paths, portable, tree_objects},
     },
 };
 use std::{
@@ -151,9 +151,23 @@ impl Snapshot {
         {
             return Err("invalid_checkout");
         }
+        let format = plan.format();
+        if let Some(r) = &plan.snapshot
+            && (r.schema != 2
+                || r.base != plan.base
+                || r.base_tree != plan.base_tree
+                || git(&repo, &["rev-parse", "--show-object-format"]).await?
+                    != format!("{}\n", format.name()).as_bytes())
+        {
+            return Err("baseline_mismatch");
+        }
         let base = plan.base.value.as_str();
         let commit = git(&repo, &["cat-file", "commit", base]).await?;
-        if oid("commit", &commit) != plan.base
+        if format.object("commit", &commit) != plan.base
+            || plan
+                .snapshot
+                .as_ref()
+                .is_some_and(|r| r.commit_sha256 != hash(&commit))
             || !commit.starts_with(format!("tree {}\n", plan.base_tree.value.as_str()).as_bytes())
         {
             return Err("baseline_mismatch");
@@ -168,15 +182,15 @@ impl Snapshot {
                 .ok_or("invalid_tree")?;
             let blob = meta.strip_prefix("100644 blob ").ok_or("invalid_mode")?;
             let key = GitOid {
-                algorithm: GitAlgorithm::Sha256,
+                algorithm: format,
                 value: blob.to_owned().try_into()?,
             };
-            if covers(&plan.allowed_reads, path) {
+            if portable(path) && covers(&plan.allowed_reads, path) {
                 let file = parts
                     .iter()
                     .find(|p| p.reference["source"] == "baseline" && p.reference["path"] == path)
                     .ok_or("missing_file")?;
-                if oid("blob", file.text.as_bytes()) != key
+                if format.object("blob", file.text.as_bytes()) != key
                     || file.reference["sha256"] != hash(file.text.as_bytes())
                 {
                     return Err("baseline_mismatch");
@@ -185,7 +199,7 @@ impl Snapshot {
             }
             pairs.push((path, key));
         }
-        if tree_from_blobs(&pairs)? != plan.base_tree
+        if tree_objects(&pairs, format, plan.snapshot.is_some())?.0 != plan.base_tree
             || original.len()
                 != parts
                     .iter()
@@ -194,13 +208,14 @@ impl Snapshot {
         {
             return Err("baseline_mismatch");
         }
-        paths(
+        check_paths(
             pairs.iter().map(|(p, _)| *p).chain(
                 plan.writes
                     .iter()
                     .filter(|w| !original.contains_key(&w.path))
                     .map(|w| w.path.as_str()),
             ),
+            plan.snapshot.is_some(),
         )?;
         let dir = root.join(id);
         fs::create_dir(&dir).map_err(|_| "tree_exists")?;

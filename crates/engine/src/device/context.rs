@@ -13,6 +13,8 @@ pub const MAX_PIECE: usize = 4096;
 pub enum Schema {
     #[serde(rename = "clade.device.v2")]
     V2,
+    #[serde(rename = "clade.device.v3")]
+    V3,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

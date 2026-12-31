@@ -55,7 +55,6 @@ async function main() {
   const endpoint=process.env.CLADE_DOCKER_ENDPOINT || execFileSync('docker',['context','inspect','--format','{{.Endpoints.docker.Host}}'],{...options,env:clean}).trim();
   if(!/^(npipe:\/\/\/\/\.\/pipe\/|unix:\/\/\/)/.test(endpoint)) throw Error('not local');
   const docker=(...args)=>execFileSync('docker',['--host',endpoint,...args],{...options,env:clean}).trim();
-  docker('image','inspect','--format','{{.Id}}','clade-executor:0.180.0');
   const engine=checkEngine ? docker('info','--format','{{.ID}}') : undefined;
   if(checkEngine && (!engine || engine==='<no value>')) throw Error('missing engine identity');
   const parent=fs.realpathSync(os.tmpdir());
@@ -90,7 +89,21 @@ async function main() {
         }
         image=checkedImage.digest;
       }
-      send({kind:'request',seq,request,image});
+      // The runner renews again after starting each isolated candidate container.
+      let live;
+      if(checkEngine && editor && instance && request.command?.op==='heartbeat'){
+        const id=docker('ps','--quiet','--no-trunc','--filter','label=clade.instance='+instance);
+        if(id){
+          assert.match(id,/^[0-9a-f]{64}$/);
+          const [item]=JSON.parse(docker('inspect','--type','container',id));
+          assert.equal(item.Id,id);assert.equal(item.State.Running,true);
+          assert.equal(item.Config.Labels['clade.instance'],instance);
+          assert.equal(item.Config.Labels['clade.owner'],'candidate-v1');
+          assert.equal(item.HostConfig.NetworkMode,'none');
+          live={instance,id,image:item.Image};
+        }
+      }
+      send({kind:'request',seq,request,image,live});
     }catch{res.writeHead(400).end();}
   });
   try {
@@ -108,6 +121,13 @@ async function main() {
         if(!replies.has(msg.seq))throw Error('orphan reply');
         const res=replies.get(msg.seq);
         replies.delete(msg.seq);
+        if(msg.confirmDrop){
+          if(!msg.drop || !res || res.destroyed || !res.socket || res.socket.destroyed || res.writableEnded)throw Error('response already lost');
+          res.destroy();
+          assert.ok(res.destroyed);
+          send({kind:'dropped',seq:msg.seq});
+          continue;
+        }
         if(!res)continue;
         const id=msg.body?.result?.fence?.instance;
         if(typeof id==='string' && /^[0-9a-f-]{36}$/.test(id))instance=id;
@@ -115,12 +135,20 @@ async function main() {
         if(msg.drop)res.destroy();
         else res.writeHead(msg.status,{'content-type':'application/json'}).end(JSON.stringify(msg.body));
       }else if((msg.kind==='once'||(['context','edit'].includes(msg.kind) && checkEngine)) && !running) {
-        const env={...clean,CLADE_DEVICE_PORT:String(server.address().port),CLADE_DEVICE_TOKEN:token,
+        if(msg.kind==='once')docker('image','inspect','--format','{{.Id}}','clade-executor:0.180.0');
+        const childEnv=msg.kind==='edit'?Object.fromEntries(Object.entries(clean).filter(([key])=>
+          /^(PATH|WINDIR|SYSTEMROOT|TEMP|TMP|PATHEXT)$/i.test(key))):clean;
+        const env={...childEnv,CLADE_DEVICE_PORT:String(server.address().port),CLADE_DEVICE_TOKEN:token,
           CLADE_DEVICE_REPO:repo,CLADE_DEVICE_ROOT:root,CLADE_DOCKER_ENDPOINT:endpoint};
         const context=msg.kind==='context';
         const args=context ? ['context',guest?'/app/reader-cap.json':'fixtures/m5-5/reader-cap.json'] : ['once',cap];
         if(msg.kind==='edit') {
-          editor ??= require('./candidate-repo.cjs').repo(dir,'editor');
+          // Only a fixed native format may opt this peer into device.v3.
+          const native=msg.native;
+          if(native!==undefined)assert.ok(native==='sha1'||native==='sha256');
+          editor ??= require('./candidate-repo.cjs').repo(dir,'editor',native);
+          assert.equal(editor.native,native);
+          if(native)args[0]='native-once';
           env.CLADE_DEVICE_REPO=editor.cwd;
           for (const key of ['model_image','test_image']) {
             assert.match(msg[key],/^[a-f0-9]{64}$/);
@@ -154,12 +182,14 @@ async function main() {
         assert.deepEqual(fs.readdirSync(snap),['src']);
         assert.deepEqual(fs.readdirSync(path.join(snap,'src')),['catalog']);
         assert.deepEqual(fs.readdirSync(path.join(snap,'src/catalog')).sort(),paths.map(p=>path.basename(p)));
-        const copy=baseline(dir,'independent');
+        const copy=baseline(dir,'independent',editor.native);
+        assert.equal(copy.base,editor.base);
+        assert.equal(copy.initial,editor.initial);
         for(const file of paths)fs.copyFileSync(path.join(snap,file),path.join(copy.cwd,file));
         assert.equal(editor.tree(),editor.initial);
         assert.equal(docker('ps','-aq','--filter','label=clade.instance='+instance),'');
         const tree=copy.tree();
-        send({kind:'candidate-tree',base:editor.base,tree,instance});
+        send({kind:'candidate-tree',base:editor.base,initial:editor.initial,tree,instance,format:editor.native});
       }else if(msg.kind==='verified' && editor && !running && pendingTree && msg.instance===pendingTree) {
         pendingTree=undefined;
         send({kind:'verified',instance});

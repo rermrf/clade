@@ -2,7 +2,7 @@
 //! read-only reviewer. The checked process has neither signing key.
 use super::*;
 use clade_engine::project::{
-    EvidenceSet, Issuer, Verification, Verifier, candidate::hex, canonical,
+    EvidenceSet, GitMaterial, Issuer, Verification, Verifier, candidate::hex, canonical,
 };
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
@@ -23,6 +23,32 @@ impl Verifier for Attestation<'_> {
             .is_some_and(|s| !s.is_empty() && s.len() <= 4096 && hash(s.as_bytes()) == sha)
     }
 }
+impl Material {
+    pub(in crate::project::work) fn git_materials(&self, h: &Value) -> Result<Vec<GitMaterial>> {
+        let body = &self.record["body"];
+        let entries = vec![
+            GitMaterial {
+                role: "base".into(),
+                object_kind: "commit".into(),
+                oid: decode(body["subject"]["base"].clone())?,
+                raw_sha256: hash(self.base.commit.as_bytes()),
+            },
+            GitMaterial {
+                role: "head".into(),
+                object_kind: "commit".into(),
+                oid: decode(h["head"].clone())?,
+                raw_sha256: hash(text(&h["commit"])?.as_bytes()),
+            },
+            GitMaterial {
+                role: "tree".into(),
+                object_kind: "tree".into(),
+                oid: decode(body["candidate_tree"].clone())?,
+                raw_sha256: self.target_sha256()?,
+            },
+        ];
+        Ok(entries)
+    }
+}
 impl State {
     pub(super) fn inputs(&self, op: Op) -> Result<Inputs> {
         let h = self.commit()?;
@@ -39,10 +65,19 @@ impl State {
         let mut materials = vec![
             self.reference.clone(),
             text(&h["diff"])?.to_owned(),
-            text(&h["head"]["value"])?.to_owned(),
-            text(&h["tree"]["value"])?.to_owned(),
             sum("review", review)?,
         ];
+        let git_materials = if self.change["schema"] == 2 {
+            let entries = self.material.git_materials(h)?;
+            for m in &entries {
+                materials.push(m.digest().map_err(invalid)?);
+            }
+            Some(entries)
+        } else {
+            materials.push(text(&h["head"]["value"])?.to_owned());
+            materials.push(text(&h["tree"]["value"])?.to_owned());
+            None
+        };
         materials.sort();
         materials.dedup();
         let previous_evidence = if is_ci {
@@ -58,6 +93,7 @@ impl State {
             environment: None,
             invocation_id: self.id(op)?.try_into().map_err(invalid)?,
             attempt: NonZeroU64::MIN,
+            git_materials,
             materials,
             previous_evidence,
         })

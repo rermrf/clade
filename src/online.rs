@@ -48,6 +48,10 @@ fn parse<T: DeserializeOwned + Serialize>(bytes: &[u8], shape: &Value) -> Result
 
 fn execute(args: &[OsString]) -> Result<Value, Error> {
     match args {
+        [op, path] if op == "baseline" => {
+            let command = input(path)?;
+            Store::connect()?.baseline(command)
+        }
         [op, path] if op == "publish" => {
             let command = input(path)?;
             Store::connect()?.publication(command)
@@ -167,7 +171,9 @@ fn documents(path: &OsStr, write: bool) -> ExitCode {
         message["request_id"] = json!(id);
     }
     let result = (|| {
-        if version != project::SCHEMA {
+        if version == "clade.project.v2" {
+            message["schema"] = version.clone();
+        } else if version != project::SCHEMA {
             return Err(Error::Refused(json!({"error":"unsupported_version"})));
         }
         if write {

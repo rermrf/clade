@@ -21,6 +21,8 @@ pub const SCHEMA: &str = "clade.project.v1";
 
 #[derive(Deserialize, Serialize)]
 enum Protocol {
+    #[serde(rename = "clade.project.v2")]
+    V2,
     #[serde(rename = "clade.project.v1")]
     V1,
 }
@@ -49,6 +51,12 @@ fn strict<'de, D: Deserializer<'de>, T: DeserializeOwned + Serialize>(
 }
 
 impl Request {
+    pub(crate) fn protocol(&self) -> &'static str {
+        match self.0.schema {
+            Protocol::V1 => SCHEMA,
+            Protocol::V2 => "clade.project.v2",
+        }
+    }
     pub(crate) fn inbox(&self, actor: &str) -> Result<Value> {
         // Do not retain untrusted configuration, e.g. rejected parameters, in audit.
         if matches!(
@@ -66,7 +74,7 @@ impl Request {
         ) {
             let bytes = serde_json::to_vec(self).map_err(|_| Error::CorruptData)?;
             return Ok(
-                json!({"actor":actor,"schema":SCHEMA,"request_id":self.id(),"input_sha256":crate::knowledge::hash(&bytes)}),
+                json!({"actor":actor,"schema":self.protocol(),"request_id":self.id(),"input_sha256":crate::knowledge::hash(&bytes)}),
             );
         }
         Ok(json!({"actor":actor,"request":self}))
@@ -282,6 +290,40 @@ impl Store {
             workspace: &self.workspace,
             request: "",
         };
+        if matches!(
+            query.read,
+            Lookup::Work { .. }
+                | Lookup::Verify { .. }
+                | Lookup::Object { .. }
+                | Lookup::Publication { .. }
+        ) && crate::has_holds(ctx.tx, ctx.workspace.as_str())?
+        {
+            return Err(Error::Unauthorized);
+        }
+        let native = matches!(query.schema, Protocol::V2);
+        match &query.read {
+            Lookup::Verify { order, reference }
+            | Lookup::Object {
+                order, reference, ..
+            }
+            | Lookup::Publication { order, reference } => {
+                ctx.check_protocol(order, Some(reference), native)?
+            }
+            Lookup::Work {
+                order,
+                serial,
+                action,
+            } => {
+                let kind = action.unwrap_or(Purpose::Develop);
+                let serial = *serial;
+                let row=ctx.tx.query_opt("SELECT bundle->>'schema' FROM clade.work_orders WHERE workspace=$1 AND work_order=$2 AND action=$3 AND ($4::bigint IS NULL OR serial=$4) ORDER BY serial DESC LIMIT 1", &[&ctx.workspace.as_str(),&order.as_str(),&kind.name(),&serial])?;
+                if row.is_some_and(|r| (r.get::<_, &str>(0) == "clade.work.v2") != native) {
+                    return refuse("unsupported_version");
+                }
+            }
+            _ if native => return refuse("unsupported_capability"),
+            _ => {}
+        }
         let result = ctx.lookup_project(query.read)?;
         tx.commit()?;
         Ok(result)
@@ -416,8 +458,36 @@ impl Context<'_, '_> {
         Ok(head.generation)
     }
 
+    fn check_protocol(
+        &mut self,
+        order: &clade_engine::RunId,
+        reference: Option<&str>,
+        native: bool,
+    ) -> Result<()> {
+        if crate::has_holds(self.tx, self.workspace.as_str())? {
+            return Err(Error::Unauthorized);
+        }
+        let row=self.tx.query_opt("SELECT w.bundle->>'schema' FROM clade.work_orders w WHERE workspace=$1 AND work_order=$2 AND action='develop' AND ($3::text IS NULL OR EXISTS (SELECT FROM clade.change_sets c WHERE c.workspace=w.workspace AND c.digest=w.digest AND c.reference=$3)) ORDER BY serial DESC LIMIT 1", &[&self.workspace.as_str(),&order.as_str(),&reference])?;
+        if row.is_some_and(|r| (r.get::<_, &str>(0) == "clade.work.v2") != native) {
+            return refuse("unsupported_version");
+        }
+        Ok(())
+    }
     pub(crate) fn write_project(&mut self, req: Request) -> Result<Value> {
         let Request(req) = req;
+        let native = matches!(req.schema, Protocol::V2);
+        match &req.change {
+            Change::WorkPropose(_) => {}
+            Change::Control(cmd) => self.check_protocol(&cmd.order, None, native)?,
+            Change::Withdraw { order, .. } => self.check_protocol(order, None, native)?,
+            Change::Renew { order, reference }
+            | Change::Publish { order, reference }
+            | Change::Merge { order, reference } => {
+                self.check_protocol(order, Some(reference), native)?
+            }
+            _ if native => return refuse("unsupported_capability"),
+            _ => {}
+        }
         let base = req.base_rev.unwrap_or(0);
         let amend_plan = matches!(req.change, Change::AmendPlan { .. });
         let change = match req.change {
@@ -439,7 +509,7 @@ impl Context<'_, '_> {
                 return self.put_acceptance(id, repo_id, base, *body);
             }
             Change::Control(cmd) => return self.control_reader(cmd, base),
-            Change::WorkPropose(input) => return self.propose_work(*input, base),
+            Change::WorkPropose(input) => return self.propose_work(*input, base, native),
             Change::Renew { order, reference } => {
                 return self.renew_forensics(&order, &reference, base);
             }

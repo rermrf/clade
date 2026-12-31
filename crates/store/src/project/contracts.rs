@@ -74,7 +74,7 @@ impl Context<'_, '_> {
     pub(super) fn registry(&mut self, repo: &RepositoryId) -> Result<Record<Registry>> {
         self.registry_at(repo, None)
     }
-    fn registry_at(
+    pub(super) fn registry_at(
         &mut self,
         repo: &RepositoryId,
         revision: Option<i64>,
@@ -135,6 +135,16 @@ impl Context<'_, '_> {
             &[&ws,&r.repo_id.as_str(),&r.kind.name(),&r.id.as_str(),&sql_number(r.rev)?,&r.digest,&json!(record),&sql_number(policy_rev)?])?;
         // Replay only the immutable reference, never a cached eligibility decision.
         Ok(json!({"reference":r}))
+    }
+    // Historical verification uses immutable contract revisions, never a
+    // current permission grant or a replacement definition.
+    pub(super) fn historical<T: Serialize + DeserializeOwned>(
+        &mut self,
+        r: &Reference,
+        kind: Kind,
+        repo: &RepositoryId,
+    ) -> Result<Record<T>> {
+        Ok(self.fetch(r, kind, repo)?.record)
     }
     fn fetch<T: Serialize + DeserializeOwned>(
         &mut self,

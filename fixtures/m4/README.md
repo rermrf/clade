@@ -32,6 +32,16 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M4 -Handoff -Peer lab-b
 
 **v10 候选复验**：另需在获准准备环节从 `fixtures/m5-5/editor/Dockerfile`（上下文为其所在目录）构建并核验本地 `clade-editor:offline`，或传 `-EditorImage sha256:<64位小写十六进制>`。脚本向无网络对端流式导入该合成编辑器和 Node 自测镜像、核对不可变 ID。双端真实运行 `once` 并发认领，第一端封存前断开，第二端自然接管，迟到请求不得改变封存；两端独立 Git 快照与设备退出后服务端重建结果必须一致。勿把例行 M3 自动清理的临时标签作为持久来源。
 
+<a id="native-handoff"></a>
+
+**G1 · v12 原生候选交接**：有两条不同的验收入口。普通 `-M3` 保留单设备样例。以下命令只跑 G1 的两种原生对象格式，在**同一**本机引擎上运行两个独立 `native-once` 进程、仓库及中继；每组等待首个租约自然到期。使用已有测试依赖、PostgreSQL 和 Node 缓存，按 M3 流程在断网构建步骤中生成本次合成编辑器。不需要特权对端，不接受 `-ContextIndex` 或远端选择参数，不计双引擎通过。
+
+```powershell
+powershell -NoProfile -File tests\postgres\check.ps1 -M3 -NativeHandoff
+```
+
+只有另获本次专用环境的授权并完成下方离线准备，才可用上面的 `-M4 -Handoff -PeerDocker`。它在原 M4、只读上下文及 v2 候选复验之后，自动对 SHA-1 和 SHA-256 各跑一次 v3 原生交接。两个引擎必须有不同身份，Windows 与 Linux 对端分别用固定格式独立建树；无对端时不退回本机。成功须出现 `PASS: G1 verified docker-peer sha1` 和 `PASS: G1 verified docker-peer sha256`，且整条命令退出 0；`local-rehearsal` 字样只代表同引擎演练。两种方式均校验跨版拒绝、旧代迟到、封存前断线、封存入库后丢应答和唯一封存；移除两端目录后再核原生 H/T/D、真实 Git 补丁、独立试验检查和恢复。详见[交接断言](../../tests/browser/candidate-peer.cjs)、[登记与证据](../m5-5/README.md#native)。
+
 **离线对端前置**：在独立获准的准备环节从 `infra/peer/Dockerfile` 准备并核验本地 `clade-m4-peer:offline`（也可用 `-PeerImage sha256:<64位小写十六进制>` 指定核定镜像），同时准备执行镜像、PostgreSQL、Node、musl 目标和 Cargo 缓存。特权复验期间不拉取、不构建镜像，任一缺失须停止。除原 T06/T07/T16 外，同一随机项目再用独立测试库和真实双端 `clade-agentd context` 运行新版读协议；先断开 Linux 端，等待数据库租约自然到期，再由 Windows 端接管。验证跨设备拒读、旧请求拒绝、共享预算和丢失结束应答后的单次生效。此项不是模型调用。
 
 只有 `-PeerDocker` 会加载[额外 Compose 文件](../../infra/peer/compose.yaml)。[临时对端](../../infra/peer/Dockerfile) 使用特权模式运行内部 Docker daemon，**只能在可信专用测试环境使用**，不是针对恶意代码的安全边界。无宿主目录、控制套接字或端口映射，`network_mode: none`，内部 daemon 只监听 Unix 套接字。通过本机 Docker 管道复制测试所需文件和执行镜像，不复制整个工程或用户配置。[准备程序](../../tests/browser/docker-peer.cjs) 核对项目、服务、挂载和执行镜像，内部设备以 UID 1000 运行，能管理该临时引擎；其下的业务执行器不持有任何 Docker 套接字。

@@ -12,6 +12,8 @@ use std::{
 mod candidate;
 #[path = "work/context.rs"]
 mod context;
+#[path = "work/native.rs"]
+mod native;
 #[path = "work/publication.rs"]
 mod publication;
 
@@ -46,13 +48,28 @@ impl Lab {
             .push(extra.clone());
         if matches!(
             name,
-            "work_editor" | "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+            "work_editor"
+                | "work_native"
+                | "work_wide"
+                | "work_frozen"
+                | "work_missing"
+                | "work_publish"
+                | "work_renew"
+                | "work_reconcile"
+                | "work_elapsed"
         ) {
             candidate::configure(&mut registry["body"]["allowed"]);
         }
         if matches!(
             name,
-            "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+            "work_native"
+                | "work_wide"
+                | "work_frozen"
+                | "work_missing"
+                | "work_publish"
+                | "work_renew"
+                | "work_reconcile"
+                | "work_elapsed"
         ) {
             publication::configure(&mut registry, &mut vector);
         }
@@ -62,7 +79,7 @@ impl Lab {
             registry,
             proposal: Value::Null,
         };
-        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 11);
+        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 12);
         for doc in [
             include_str!("../../fixtures/m5-5/idea.json"),
             include_str!("../../fixtures/m5-5/design.json"),
@@ -79,7 +96,15 @@ impl Lab {
         profile["write_rules"].as_array_mut().unwrap().push(extra);
         if matches!(
             name,
-            "work_editor" | "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+            "work_editor"
+                | "work_native"
+                | "work_wide"
+                | "work_frozen"
+                | "work_missing"
+                | "work_publish"
+                | "work_renew"
+                | "work_reconcile"
+                | "work_elapsed"
         ) {
             candidate::configure(&mut profile);
         }
@@ -99,13 +124,28 @@ impl Lab {
     }
     fn command(&self, program: &str) -> Command {
         let mut cmd = isolated(program);
+        cmd.env_remove("CLADE_FIXTURE_FORMAT");
+        if matches!(self.name, "work_native" | "work_frozen" | "work_missing") {
+            cmd.env("CLADE_FIXTURE_FORMAT", "sha1");
+        }
+        if self.name == "work_wide" {
+            cmd.env("CLADE_FIXTURE_FORMAT", "sha256");
+        }
         cmd.env("CLADE_PG_DATABASE", self.name)
             .env("CLADE_WORKSPACE", "library");
         cmd
     }
     fn invoke(&self, args: &[&str], input: Option<Value>, expected: Option<&str>) -> Value {
-        let mut child = self
-            .command(CLI)
+        self.invoke_command(self.command(CLI), args, input, expected)
+    }
+    fn invoke_command(
+        &self,
+        mut cmd: Command,
+        args: &[&str],
+        input: Option<Value>,
+        expected: Option<&str>,
+    ) -> Value {
+        let mut child = cmd
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -133,8 +173,12 @@ impl Lab {
             Some(if expected.is_some() { 2 } else { 0 }),
             "{wire}"
         );
-        let project = input.as_ref().is_some_and(|v| v["schema"] == SCHEMA);
-        assert_eq!(wire["schema"], if project { SCHEMA } else { "clade.m1.v1" });
+        let schema = input
+            .as_ref()
+            .and_then(|v| v["schema"].as_str())
+            .unwrap_or("clade.m1.v1");
+        let project = matches!(schema, SCHEMA | "clade.project.v2");
+        assert_eq!(wire["schema"], schema);
         if project {
             assert_eq!(wire["request_id"], input.unwrap()["request_id"]);
         }
@@ -492,29 +536,43 @@ impl Lab {
     // Browser and database owner synchronize only at named checkpoints. No
     // invitations, credentials or decisions are passed over this channel.
     fn browser(&mut self) {
+        self.browser_with_peer(None);
+    }
+    fn browser_with_peer(&mut self, peer: Option<&str>) {
         use std::io::{BufRead, BufReader};
         let mut node = self.command("node");
         let cache = tempfile::tempdir().unwrap();
         if matches!(
             self.name,
-            "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+            "work_native"
+                | "work_wide"
+                | "work_frozen"
+                | "work_missing"
+                | "work_publish"
+                | "work_renew"
+                | "work_reconcile"
+                | "work_elapsed"
         ) {
             node.env("CLADE_PUBLICATION_ROOT", cache.path());
         }
-        if matches!(self.name, "work_context" | "work_editor")
+        node.arg("tests/browser/work.cjs");
+        let mut selection = String::new();
+        let selected = if matches!(self.name, "work_context" | "work_editor")
             && std::env::var("CLADE_M4_HANDOFF").as_deref() == Ok("yes")
         {
-            let mut selection = String::new();
             std::io::stdin().read_line(&mut selection).unwrap();
-            let id = selection
-                .trim()
-                .strip_prefix("docker:")
-                .expect("explicit Docker peer");
-            assert!(id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()));
-            node.arg("tests/browser/work.cjs")
-                .args(["--docker-peer", id]);
+            Some(selection.trim())
         } else {
-            node.arg("tests/browser/work.cjs");
+            peer
+        };
+        if let Some(mode) = selected {
+            if mode == "local" && matches!(self.name, "work_native" | "work_wide") {
+                node.arg("--local");
+            } else {
+                let id = mode.strip_prefix("docker:").expect("explicit Docker peer");
+                assert!(id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+                node.args(["--docker-peer", id]);
+            }
         }
         let mut child = node
             .env("CLADE_EXEC", CLI)
@@ -530,10 +588,22 @@ impl Lab {
                 println!("{line}");
                 continue;
             };
+            if let Some(fault) = key.strip_prefix("archive ") {
+                native::archive_fault(self, fault);
+                writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
+                continue;
+            }
             if let Some(config) = key.strip_prefix("binding ") {
                 assert!(matches!(
                     self.name,
-                    "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+                    "work_native"
+                        | "work_wide"
+                        | "work_frozen"
+                        | "work_missing"
+                        | "work_publish"
+                        | "work_renew"
+                        | "work_reconcile"
+                        | "work_elapsed"
                 ));
                 self.db.execute("INSERT INTO clade.publication_bindings VALUES ('library','local-books',701,$1)",&[&config]).unwrap();
                 writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
@@ -581,7 +651,15 @@ impl Lab {
         assert!(child.wait().unwrap().success());
         if matches!(
             self.name,
-            "work_editor" | "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+            "work_editor"
+                | "work_native"
+                | "work_wide"
+                | "work_frozen"
+                | "work_missing"
+                | "work_publish"
+                | "work_renew"
+                | "work_reconcile"
+                | "work_elapsed"
         ) {
             assert!(phases.is_empty());
             return;

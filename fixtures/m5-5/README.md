@@ -179,8 +179,39 @@ cargo run --locked --offline -p clade-runner --bin clade-agentd -- once fixtures
 
 回退时先停调度和写身份，保全缓存、封存件、签署、未决意图和已观察回执。停写备份后才能升级；恢复旧程序须用升级前备份单独建库，先核对已经发生的动作，不能直接降低版本或从备份重发。当前没有真实网关或托管环境验收结论。
 
+<a id="native"></a>
+
+## M5.5.G1 · 原生基线（存储 v12）
+
+交接复验另见 [G1 原生候选交接](../m4/README.md#native-handoff)。本机双进程、双引擎和真实模型三者分别取证，不得互相替代。
+
+这是 [G1 规格](../../docs/changes/clade-m5-5/spec.md#g1)的对象存储与互操作入口，不是通用工具链或真实模型入口。旧内嵌授权、`clade.device.v2` 和 v1 证明仍走上文小型 SHA-256 试验链。新登记也仅配合原有受限编辑器、`fixture/lab` 和独立检查使用，不放开 live、任意命令、外部推送或合并。
+
+### 管理员操作
+
+原生登记、钉住和回收只允许非模拟安装的工作区所有者。为兼容旧库，模拟安装仅允许 `freeze/verify_all/resume` 恢复自身，不得变更安装类型。预先备份并 `clade migrate`。只有本机管理进程使用 `clade baseline -` 从 stdin 读取单个 JSON，也可传管理员持有的本地文件；不经 `apply`、浏览器、模型或设备提交。沿用 `clade.m1.v1` CLI 外层，以下列的是命令正文，实际结果取 `result`。操作示例仅针对专用隔离副本，所有名称及配额都要按实际策略核定。
+
+1. 独立核准 `repo_id`、不可变来源标识 `source_ref` 和完整 B，`CLADE_BASELINE_REPO` 指向**受信的本机仓库根目录**，不可由项目提供，不使用不受信的本地 Git 配置、alternates、网络文件系统或稀疏缺件仓库。先交叉核对 `git rev-parse --show-object-format`、`git rev-parse HEAD`。例如审计输入：
+
+```json
+{"op":"stage","repo_id":"clade","source_ref":"isolated-62ca0ce","base":{"algorithm":"sha1","value":"62ca0ce74730c6448dd3e7a398d3846b964cd7e2"},"policy":{"max_bytes":4194304,"max_objects":4096,"page_size":32,"storage_bytes":16777216,"grace_seconds":86400}}
+```
+
+2. `stage` 只读 Git、核完整普通树，在同一数据库事务内写清单、原始对象及按仓库分区的 OID/内容摘要索引，返回 `snapshot` 和 `baseline`。任何中断无半份授权。`policy` 无默认值：文件合计上限 1 字节至 16 MiB、去重对象数 3–8192、每页 1–64 项、工作区快照逻辑字节上限（含清单、策略及描述符，最大 1 TiB，不是物理磁盘配额）、退役后宽限 1–31,536,000 秒。单文件与原始提交各 ≤1 MiB，最多 1,024 个文件；普通 UTF-8 无 NUL，模式 `100644`，ASCII 可移植路径。`.agents`、`.gitignore` 等仅保留，禁止 `.git`、别名冲突和特殊模式。SHA-1 只用于 Git 原生互操作；内部摘要仍为 SHA-256。
+3. 后续命令均以 `repo_id,snapshot` 精确定位（`snapshot` 为上一步返回值，非 Git OID）。`op=page` 另给从 0 开始的 `page`，按 `pages` 取齐 `entries`；`op=verify` 重验整个闭包。核对 `manifest_sha256` 及策略，不能将仅含允许读取文件的目录作为基线。
+4. `op=pin` 另给 `rev`（下一连续授权修订）、`policy_rev`（现行登记版本）、`authority`（严格 UTF-8 JSON **字符串**，保留原始键供重复检查）。参照[旧样本](authority.json)的身份和服务字段；新正文加 `schema:2`、`baseline`（原样使用 stage 返回对象）、`model_image`（可信镜像摘要）、编辑 `reader`、单独批准的 `compile`（排序唯一的编译/自测精确路径数组，包括必要的新文件槽位），`base,tree` 对应 `baseline.base,baseline.base_tree`，`locks` 每项只含 `path,sha256`，与策略和快照实物一致。不得含 `editor`、源码或锁原文。见[实际构造与反例](../../tests/support/work/native.rs)。原工作区规则仍生效：新授权会终止相应旧资格，签署和设备租约不能继承。Pin 不签发开发权。
+5. `work.propose` 使用 `clade.project.v2`，`work.get`、`work.control`、`work.withdraw`、`work.renew`、`candidate.verify/object`、`publication.get`、`publish.request` 和 `merge.request` 对新工作单也须使用 v2；配置、验收、旧工作单和原 trial 仍用 v1。签前核对 `clade.work.v2` 中的 Git 格式、完整清单、路径与权限；签后用 `clade-agentd native-once fixtures/m5-5/editor-cap.json` 协商 `clade.device.v3`（仅沿用原编辑能力）。G1 仅支持原受限编辑器的单个测试挂载，实际可读路径和新写槽的并集必须与单独批准的 `compile` 精确相等，否则拒绝，不自动扩大范围。点路径不得作为明确读规则或编译输入；仍受旧单帧、读数量和自测限制，不能据此宣称支持 Rust 自举。`change_set/2` 绑定基线引用，`EvidenceSet/2` 按角色核 B/H/T 原生 OID、原始内容 SHA-256 和独立材料域摘要；旧记录不改写。
+
+### 保留、恢复与回退
+
+- 所有读取与变更按工作区锁串行。`hold` 和 `release` 须带同一个唯一 `reason`（审批/备份事件 ID，不写敏感信息）；释放后再次保留换新 ID。对未钉住且无使用者的快照，先核对清单后 `retire`，过宽限再 `collect`。只有未被引用且无保留的整份快照才可回收。收集栅栏、登记记录和身份索引保留，不重用已收集 ID。现行授权必须保留；只有已被替代且从未产生工作单的授权才允许管理员按退役流程解除保留。任何已发工作单（含封存、证明及其后继）永久钉住。撤权不删除对象。相同 `stage` 输入可幂等重取有效快照。物理回收只释放载荷，索引与描述符配额继续保留。数据库外的磁盘空间、备份及日志另行限额与监测。
+- 升级和备份前停写，盘点权限、实例、未决意图与所有快照，给未绑定快照加保留；同一水位备份数据库（含清单、对象、授权、候选分块、证明、审计）及 `CLADE_PUBLICATION_ROOT` 的 H 缓存，分别保管验证配置和身份材料。恢复只在隔离环境、停用设备和出站身份后进行。见下方恢复栅栏。`{"op":"verify_all"}` 按工作区复算未收集的快照和授权根；与备份清单核对，另核封存件、缓存 H、待查意图、角色及截止，取消旧租约，查明所有外部事实，显式重授权后才开新工作。`verify_all` 不是恢复写权限或重发命令。缺件、冲突或 `material_unavailable` 保持冻结；已发只查，不得从当前设备补写旧对象。
+- **恢复栅栏**：只在已核准停写、保全现状并确认影响后，由所有者对每个工作区执行 `{"op":"freeze"}`。它会持久冻结该工作区、提升访问代次、撤销原设备与工作单资格、取消活动调度并使未用邀请、浏览器会话和挑战失效。此操作不宜用于日常校验。逻辑恢复若库名或数据库 OID 改变，程序会阻断普通命令，但同名同 OID 或物理副本无法自动辨识，故须在备份水位前写入冻结记录，恢复副本上线前亦必须再次冻结。
+- `verify_all` 逐根核对授权边、完整基线、已封存块、H 原文与证明关联；核验发现缺件将强制冻结；该操作可能撤销当前授权，须先停写确认影响。恢复原生封存件时须配置同水位的 `CLADE_PUBLICATION_ROOT` 和原检查/复核验证材料；管理员专用 `baseline_proofs` 保存原始签发信封，备份按敏感材料保管。冻结后允许 `query pending`、原 `publish` 的 `op=check`、`deliver` 的 `op=check` 按绑定只读查证、登记已发生事实。发布项用 pending 的 `run` 作 `order`，另传同项 `reference`，不允许发送新动作。缺证保持冻结，不能清除标记解冻。保留独立核对记录后，使用 `{"op":"resume","generation":1,"reconciliation":"<64位摘要>"}`，其中 generation 必须换为最后一次冻结返回值，reconciliation 为管理员核准的实际对账报告 SHA-256。仅核验通过且没有未决写才开放，原权限不复活，设备需重新登记。该摘要不是外部事实证明，不代替独立对账。
+- v11→v12 增量升级，不复写旧记录。回退先关闭新版入口、停止 GC、保留未决及原证据，确需旧客户端时只恢复升级前隔离副本并重新对账，禁止修改版本号。可在完整本地历史上运行 `cargo test --locked --offline -p clade-store --lib original_native -- --ignored --nocapture`；[P3](../../tests/postgres/check.ps1) 的 `-M3 -ContextIndex` 在一次性本机库中覆盖真实快照、两格式隔离发布、并发与备份故障。
+
 ## 兼容与恢复
 
-[006.sql](../../crates/store/migrations/006.sql) 在迁移事务内扩展可见性视图，按首版设计为计划继承仓库，令旧索引失效并将存储升级到 v6；此后 [007.sql](../../crates/store/migrations/007.sql) 添加契约存储并升级到 v7；[008.sql](../../crates/store/migrations/008.sql) 增加工作单、动作消费与撤回记录并升级到 v8；[009.sql](../../crates/store/migrations/009.sql) 增加只读尝试与引用日志，升级到 v9；[010.sql](../../crates/store/migrations/010.sql) 增加分块与候选存储，升级到 v10；[011.sql](../../crates/store/migrations/011.sql) 增加受控提交与托管意图、提案、证据和许可，升级到 v11。只在确认停写、备份、旧动作已排空或可查证时执行。旧库 `simulation` 标志不变；旧客户端不能继续在线访问。索引可用原 `reindex` 按新请求 ID 重建，重建前允许显式降级到权威正文搜索。旧签署 JSON、收件、发件、回执、附录和 v1/v2 事件不重写。发布页将旧版推断与实际验证退出码分栏；`actual` 仍是旧推断，不是新版逐项观察。
+[006.sql](../../crates/store/migrations/006.sql) 在迁移事务内扩展可见性视图，按首版设计为计划继承仓库，令旧索引失效并将存储升级到 v6；此后 [007.sql](../../crates/store/migrations/007.sql) 添加契约存储并升级到 v7；[008.sql](../../crates/store/migrations/008.sql) 增加工作单、动作消费与撤回记录并升级到 v8；[009.sql](../../crates/store/migrations/009.sql) 增加只读尝试与引用日志，升级到 v9；[010.sql](../../crates/store/migrations/010.sql) 增加分块与候选存储，升级到 v10；[011.sql](../../crates/store/migrations/011.sql) 增加受控提交与托管意图、提案、证据和许可，升级到 v11；[012.sql](../../crates/store/migrations/012.sql) 增加原生基线、原始对象、保留根与回收栅栏，升级到 v12。只在确认停写、备份、旧动作已排空或可查证时执行。旧库 `simulation` 标志不变；旧客户端不能继续在线访问。索引可用原 `reindex` 按新请求 ID 重建，重建前允许显式降级到权威正文搜索。旧签署 JSON、收件、发件、回执、附录和 v1/v2 事件不重写。发布页将旧版推断与实际验证退出码分栏；`actual` 仍是旧推断，不是新版逐项观察。
 
 失败时迁移整笔回滚。升级后需回退先停写、保留新记录与审计，在隔离库恢复升级前备份，只读核对未决动作和实际指针，再决定切换。不得改小版本号、从备份盲发动作或复用旧授权。此过程不涉及真实发布或自动降级。

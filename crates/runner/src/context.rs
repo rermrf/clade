@@ -16,13 +16,14 @@ use std::time::{Duration, Instant};
 const BACKOFF_MS: [u64; 11] = [50, 100, 200, 400, 800, 800, 800, 800, 800, 800, 800];
 
 fn exchange(
+    native: bool,
     command: Operation,
     end: Instant,
     mut send: impl FnMut(&Request) -> Result<Value>,
 ) -> Result<(EventId, Value)> {
     let id: EventId = uuid::Uuid::new_v4().to_string().try_into()?;
     let msg = Request {
-        schema: Schema::V2,
+        schema: if native { Schema::V3 } else { Schema::V2 },
         id: id.clone(),
         command,
     };
@@ -47,7 +48,7 @@ fn exchange(
         }
     };
     if value["idle"] != true
-        && (value["schema"] != "clade.device.v2"
+        && (value["schema"] != json!(msg.schema)
             || msg
                 .command
                 .fence()
@@ -110,7 +111,7 @@ impl Client {
         command: Operation,
         deadline: Instant,
     ) -> Result<(EventId, Value)> {
-        exchange(command, deadline, |msg| {
+        exchange(self.native, command, deadline, |msg| {
             self.send_message(msg, Some(deadline))
         })
     }
@@ -234,6 +235,7 @@ mod tests {
         assert!(BACKOFF_MS.iter().sum::<u64>() > 6000);
         let mut messages = vec![];
         let (_, reply) = exchange(
+            false,
             Operation::Search { fence: fence() },
             Instant::now() + Duration::from_secs(2),
             |r| {
@@ -251,6 +253,7 @@ mod tests {
         assert!(messages.windows(2).all(|w| w[0] == w[1]));
         assert_eq!(
             exchange(
+                false,
                 Operation::Search { fence: fence() },
                 Instant::now(),
                 |_| panic!()

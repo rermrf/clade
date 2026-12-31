@@ -19,6 +19,7 @@ pub async fn discard_created(host: &str, instance: &str, id: &str) -> Result<()>
 
 #[derive(Clone)]
 pub struct Client {
+    pub(crate) native: bool,
     port: u16,
     token: String,
 }
@@ -28,9 +29,17 @@ impl Client {
         if port == 0 || token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid_device_config");
         }
-        Ok(Self { port, token })
+        Ok(Self {
+            port,
+            token,
+            native: false,
+        })
     }
 
+    pub fn native_snapshot(mut self) -> Self {
+        self.native = true;
+        self
+    }
     pub fn send(&self, request: &Request) -> Result<Value> {
         self.send_message(request, None)
     }
