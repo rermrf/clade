@@ -196,7 +196,7 @@ fn isolated_database() -> postgres::Client {
     let data: String = db.query_one("SHOW data_directory", &[]).unwrap().get(0);
     assert_eq!(data, setting("DATA"));
     assert!(data.starts_with("/var/lib/postgresql/data/clade-pg-"));
-    assert_eq!(cli(&["migrate"], Value::Null)["storage_version"], 10);
+    assert_eq!(cli(&["migrate"], Value::Null)["storage_version"], 11);
     db
 }
 

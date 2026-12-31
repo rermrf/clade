@@ -495,10 +495,12 @@ impl Context<'_, '_> {
     }
     pub(crate) fn pending_list(&mut self, after: Option<EventId>) -> Result<Value> {
         let rows = self.tx.query(
-            "SELECT intent,run,action FROM clade.delivery_dispatches d JOIN
-             clade.delivery_intents USING(workspace,intent)
-             LEFT JOIN clade.delivery_receipts r USING(workspace,intent) WHERE workspace=$1 AND
-             intent>$2 AND r.intent IS NULL ORDER BY intent LIMIT 101",
+            "SELECT intent,run,action FROM (
+               SELECT intent,run,action FROM clade.delivery_dispatches d JOIN clade.delivery_intents USING(workspace,intent)
+               LEFT JOIN clade.delivery_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
+               UNION ALL SELECT i.intent,i.request->>'order',i.action FROM clade.publication_intents i
+               LEFT JOIN clade.publication_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
+             ) active WHERE intent>$2 ORDER BY intent LIMIT 101",
             &[
                 &self.workspace.as_str(),
                 &after.as_ref().map_or("", EventId::as_str),

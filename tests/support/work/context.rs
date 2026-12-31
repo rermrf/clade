@@ -123,6 +123,6 @@ fn v8_upgrade_is_atomic_and_reentrant() {
         .batch_execute("ALTER TABLE clade.installation DROP CONSTRAINT test_v8")
         .unwrap();
     for _ in 0..2 {
-        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 10);
+        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 11);
     }
 }

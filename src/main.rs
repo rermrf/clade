@@ -107,6 +107,7 @@ fn main() -> ExitCode {
                     | "serve"
                     | "invite"
                     | "revoke"
+                    | "publish"
                     | "deliver"
                     | "device-add"
             )

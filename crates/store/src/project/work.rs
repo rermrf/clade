@@ -1,5 +1,6 @@
 //! One authority transaction per proposal, review, activation or withdrawal.
 pub(super) mod context;
+pub(crate) mod publication;
 mod review;
 mod scope;
 use super::contracts::invalid;
@@ -176,7 +177,8 @@ impl Context<'_, '_> {
         let dev = self.work_card(&r.order, Purpose::Develop, None)?;
         // A rollback is based on the separately registered prior deployment.
         // Still revalidate the entire original chain, including explicit stops.
-        if !dev.accepted()?
+        if dev.bundle["scope"]["editor"].is_object()
+            || !dev.accepted()?
             || (r.action != Purpose::Rollback && !dev.approved()?)
             || dev.bundle["origin"] != "fixture"
         {

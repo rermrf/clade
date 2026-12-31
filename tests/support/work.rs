@@ -12,6 +12,8 @@ use std::{
 mod candidate;
 #[path = "work/context.rs"]
 mod context;
+#[path = "work/publication.rs"]
+mod publication;
 
 const CLI: &str = env!("CARGO_BIN_EXE_clade");
 const AUTH: &str = include_str!("../../fixtures/m5-5/authority.json");
@@ -42,8 +44,17 @@ impl Lab {
             .as_array_mut()
             .unwrap()
             .push(extra.clone());
-        if name == "work_editor" {
+        if matches!(
+            name,
+            "work_editor" | "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+        ) {
             candidate::configure(&mut registry["body"]["allowed"]);
+        }
+        if matches!(
+            name,
+            "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+        ) {
+            publication::configure(&mut registry, &mut vector);
         }
         let mut lab = Self {
             name,
@@ -51,7 +62,7 @@ impl Lab {
             registry,
             proposal: Value::Null,
         };
-        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 10);
+        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 11);
         for doc in [
             include_str!("../../fixtures/m5-5/idea.json"),
             include_str!("../../fixtures/m5-5/design.json"),
@@ -66,7 +77,10 @@ impl Lab {
         let current = lab.query("registry.current", json!({"repo_id":"local-books"}));
         let mut profile = vector["profile"]["body"].take();
         profile["write_rules"].as_array_mut().unwrap().push(extra);
-        if name == "work_editor" {
+        if matches!(
+            name,
+            "work_editor" | "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+        ) {
             candidate::configure(&mut profile);
         }
         profile["policy_ref"] = current["reference"].clone();
@@ -480,6 +494,13 @@ impl Lab {
     fn browser(&mut self) {
         use std::io::{BufRead, BufReader};
         let mut node = self.command("node");
+        let cache = tempfile::tempdir().unwrap();
+        if matches!(
+            self.name,
+            "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+        ) {
+            node.env("CLADE_PUBLICATION_ROOT", cache.path());
+        }
         if matches!(self.name, "work_context" | "work_editor")
             && std::env::var("CLADE_M4_HANDOFF").as_deref() == Ok("yes")
         {
@@ -509,6 +530,15 @@ impl Lab {
                 println!("{line}");
                 continue;
             };
+            if let Some(config) = key.strip_prefix("binding ") {
+                assert!(matches!(
+                    self.name,
+                    "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+                ));
+                self.db.execute("INSERT INTO clade.publication_bindings VALUES ('library','local-books',701,$1)",&[&config]).unwrap();
+                writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
+                continue;
+            }
             match key {
                 "index-missing"=>self.db.batch_execute("UPDATE clade.catalog SET indexed=generation,model='ri384-cjk2-v1',active='m2_00000000000000000000000000000000',blocks='[]'").unwrap(),
                 "required-only"|"renew-reader"=>{
@@ -549,7 +579,10 @@ impl Lab {
             writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
         }
         assert!(child.wait().unwrap().success());
-        if self.name == "work_editor" {
+        if matches!(
+            self.name,
+            "work_editor" | "work_publish" | "work_renew" | "work_reconcile" | "work_elapsed"
+        ) {
             assert!(phases.is_empty());
             return;
         }

@@ -222,7 +222,9 @@ const purposes = {
   develop:'批准本地开发', submit_pr:'推送此候选并创建 PR（不合并）',
   merge:'合并 PR', promote:'提升至隔离发布目标', rollback:'回退至直接前驱'
 };
-function workLabel(action,target) {
+function workLabel(action,target,bundle) {
+  if(bundle?.restricted)return '仅续签已封存候选的取证';
+  if(bundle?.confirmed_ref)return '仅创建 PR（不推送、不合并）';
   return purposes[action] + (action==='merge' && target ? ' #'+target.pr : '');
 }
 async function workList(after) {
@@ -236,7 +238,7 @@ async function workList(after) {
   if (!page.cards.length) root.append(el('p','暂无工作单','empty'));
   for (const key of page.cards) {
     const row=button(key.order,'git-branch',()=>perform(()=>openWork(key)),'row');
-    row.append(el('small',purposes[key.action] || '未知动作'));
+    row.append(el('small',workLabel(key.action,undefined,key)||'未知动作'));
     root.append(row);
   }
   if (after) root.append(button('首页','arrow-left',()=>perform(()=>workList())));
@@ -262,7 +264,7 @@ async function matchingWork(c,key) {
   const b=c.bundle;
   if (b?.schema!=='clade.work.v1' || b.workspace!==user.workspace || b.order!==key.order || b.action!==key.action ||
       !Object.hasOwn(purposes,b.action) || !b.scope?.mandatory?.length || !b.paths?.length ||
-      (b.action!=='develop' && (b.origin!=='fixture' || b.target?.action!==b.action)) ||
+      (b.action!=='develop' && ((!b.publication && b.origin!=='fixture') || b.target?.action!==b.action)) ||
       !c.profile || !c.acceptance || !c.design || !c.plan || !c.sources?.length) return false;
   const docs=b.scope.mandatory.filter(m=>['policy','requirement'].includes(m.reason));
   if (docs.length!==c.sources.length) return false;
@@ -291,24 +293,32 @@ async function openWork(key) {
   $('back').hidden=false;
   const root=$('content');
   root.replaceChildren();
-  const c=await api({op:'work_detail',...key});
+  const c=await api({op:'work_detail',order:key.order,action:key.action});
   const b=c.bundle;
-  $('heading').textContent=key.order+' · '+(purposes[key.action] || '未知动作');
+  $('heading').textContent=key.order+' · '+(workLabel(key.action,b?.target,b) || '未知动作');
   if (!await matchingWork(c,key).catch(()=>false)) {
     root.append(el('p','无法核对签署包，仅可查看。','danger'),el('pre',JSON.stringify(b,null,2)));
     return;
   }
   const a=b.action, t=b.target, d=t?.deployment;
   const summary=el('dl',undefined,'summary');
-  const cells=[['动作',workLabel(a,t)],['来源',b.origin+' · '+b.repo_id],['仓库',b.repository],
+  const cells=[['动作',workLabel(a,t,b)],['来源',b.origin+' · '+b.repo_id],['仓库',b.repository],
     ['提案',b.order+' · #'+b.serial],['作者',b.author],['基线',b.base.value],['写入路径',b.paths.join('\n')],
     ['风险',b.risk],['成本',b.cost],['截止',new Date(b.expires_at).toISOString()],['范围 SHA-256',b.scope_digest],['审批包 SHA-256',c.digest]];
+  if (b.restricted) {
+    root.append(el('p','仅为已封存候选续签未完成的本地取证，不重新授予设备权限。','danger'));
+    cells.push(['封存摘要',b.restricted.reference],['未完成取证',b.restricted.remaining.join('、')]);
+  }
+  if (b.publication) {
+    cells.push(['托管仓库',b.destination.owner+'/'+b.destination.repo],['封存摘要',b.publication],['目标分支','main']);
+    if (b.proposal) cells.push(['提案摘要',t.proposal],['检查 ID',String(b.evidence.check.id)],['复核 ID',String(b.evidence.review.id)]);
+  }
   if (d) cells.push(['当前制品',d.previous.state==='empty'?'首次部署':d.previous.artifact],['目标制品',d.artifact],['发布目标',d.environment]);
   if (t?.candidate) cells.push(['候选提交',t.candidate.head.value],['差异摘要',t.candidate.diff],['目标',t.branch || t.preview]);
   for (const [name,value] of cells) {
     const cell=el('div'); cell.append(el('dt',name),el('dd',value,'path')); summary.append(cell);
   }
-  root.append(status(c),el('p',a==='develop'?'仅授权本地开发。封存后，独立服务仅可对同一候选各执行一次提交生成、验证和只读复核。无外发权。':'试验快照，仅记录决定，不执行外部写入。','danger'),summary);
+  root.append(status(c),el('p',b.restricted?'不授予编辑、推送或合并权限。':a==='develop'?'仅授权本地开发。封存后，独立服务仅可对同一候选各执行一次提交生成、验证和只读复核。无外发权。':b.publication?b.risk:'试验快照，仅记录决定，不执行外部写入。','danger'),summary);
   if (c.reason) {
     const why={approval_expired:'工作单已过期',role_revoked:'人员权限已撤销',work_authorities:'授权范围已变更',
       workspaces:'工作区权限已变更',documents:'引用已修订',path_overlap:'与其他生效规则冲突',superseded:'已由新提案替代'};
@@ -331,7 +341,7 @@ async function openWork(key) {
   if (Object.hasOwn(progress,c.status)) root.append(el('p',progress[c.status],'queue-status'));
   if (t) {
     const diff=el('pre',b.difference);diff.tabIndex=0;
-    root.append(el('h2','本次差异'),diff,el('p','试验消费记录：'+(c.consumed.join('、')||'无')));
+    root.append(el('h2','本次差异'),diff,el('p',b.publication?'托管步骤：'+(c.publication_steps.map(x=>x.action+' '+(x.confirmed?'已确认':'待核对')).join('、')||'未发送'):'试验消费记录：'+(c.consumed.join('、')||'无')));
   }
   for (const doc of c.sources) compare('source',doc.document.id,{source:doc.content},doc.document.revision);
   compare('design','设计 '+b.binding.design.id,c,b.binding.design.revision);
@@ -360,7 +370,7 @@ function controls(card,key) {
     if (!form.reportValidity()) return;
     if (key) {
       if (Date.now()>=card.bundle.expires_at) { clearTimeout(workDeadline); expireWork(); return; }
-      const request={...key,serial:card.bundle.serial,expires_at:card.bundle.expires_at,round:card.round,seq:card.seq,digest:card.digest,decision};
+      const request={order:key.order,action:key.action,serial:card.bundle.serial,expires_at:card.bundle.expires_at,round:card.round,seq:card.seq,digest:card.digest,decision};
       perform(async()=>{form.remove();await verify({op:'work_decide',request});await openWork(key);},'正在核验工作单决定…');
       return;
     }
@@ -430,7 +440,7 @@ function controls(card,key) {
     if (card.step.kind==='manual') {
       if (card.round<card.rounds) actions.append(button('重新评审','rotate-ccw',()=>decide('retry')));
       if (card.slots.length===3) actions.append(button('裁定争议','check',()=>decide('resolve'),'primary'));
-    } else actions.append(button(key?workLabel(key.action,card.bundle.target):'批准此版本','shield-check',()=>decide('approve'),'primary'));
+    } else actions.append(button(key?workLabel(key.action,card.bundle.target,card.bundle):'批准此版本','shield-check',()=>decide('approve'),'primary'));
   } else return;
   form.append(actions);
   $('content').append(el('h2','我的决定'),form);

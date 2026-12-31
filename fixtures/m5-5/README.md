@@ -136,8 +136,51 @@ cargo run --locked --offline -p clade-runner --bin clade-agentd -- once fixtures
 
 [010.sql](../../crates/store/migrations/010.sql) 将本地对象字节与索引放在 PostgreSQL，同事务落地；已封存对象不能更新或删除。停写备份后由工作区所有者检查未决意图、租约与保留策略；对总时限已过去 24 小时、无未决发送、无封存引用的特定尝试，可由授权管理员用参数化 SQL `SELECT clade.collect_parts($1,$2,$3)`（工作区、开发授权摘要、代次）回收。此操作会删除该次未封存原始分块，日志和诊断引用保留；不得批量清理。恢复需从隔离备份核对，不重放旧写权限。无自动清理任务。
 
+<a id="publication"></a>
+
+## M5.5.6 · 封存候选到单次合并许可
+
+**范围**：只对受信登记的隔离仓库开放。`fixture` 使用本机回环协议，`lab` 使用管理员预置的 HTTPS 托管网关及独立检查端；`live`、模拟安装、未登记目标和旧单文件候选不支持。`publish` 不是通用 Git 命令，也没有合并、部署或发布动作。上游仓库须支持与基线一致的 Git SHA-256 对象；本阶段未接真实 GitHub，不能推定真实托管支持该对象格式。
+
+### 隔离复验
+
+从仓库根目录运行 `powershell -NoProfile -File tests\postgres\check.ps1 -M3`。追加 `-ContextIndex` 可同时复验 v2 实际检索。需要 v10 试验的本机准备条件和 Git SHA-256 支持。无需特权容器、用户 SSH 配置、真实 GitHub 账号或推理服务。
+
+- [隔离数据库](../../tests/support/work/publication.rs) 使用独立库、合成注册表、测试专用审批主体和三种故障场景。先走真实设备封存并销毁设备副本，再生成 H，不读取 Clade 开发工作树作为输入。
+- [交付黑盒](../../tests/browser/publication.cjs) 分别拉起[托管与检查进程](../../tests/browser/publication-service.cjs)，服务只监听随机回环端口。托管端有一个真实的临时裸库，PR、组织保护、App 和 GitHub Review 是有状态的协议替身；它只在该隔离仓库创建专用引用。不会连接实际组织。检查进程从 B/H 的对象独立验证父、路径、模式、内容和 T/D。合成任务的只读复核检查两份文件及位置，独立验收由宿主分别启动两个无网络、非 root 的测试容器并逐例比较准确返回值。只看候选退出 0 或候选自测通过不足以签发证明。该复核是实验检查器，不代表人类对真实代码的评价。
+- [v11 迁移](../../crates/store/migrations/011.sql) 增加只追加的托管绑定、外部意图、回执、PR 关联、版本化提案、失效记录、汇总证据和单次许可。旧签署对象不改写。相同托管仓库数字 ID 禁止同时登记给旧 `delivery_policy` 和新发布器。旧 `work.trial` 是独立的规则演练，不可消费新卡。
+
+### 服务端配置与隔离
+
+数据库所有者在受控环境向 `publication_bindings(workspace,repo_id,repository_id,config)` 参数化插入一次。`config` 是[严格登记结构](../../crates/store/src/project/work/publication.rs)的 UTF-8 文本，包含同一托管仓库 ID、安装、组织与仓库名、PR 作者与独立复核者数字 ID、可信检查 App、保护策略摘要、构建策略摘要及隔离预发布目标。操作者须另行核对登记的 `repo_id`、B 和实际仓库来源相同，不以可变名称作授权。登记不能经设备或项目 `apply` 自行完成。
+
+- 测试域的 `gateway=loopback`，`local_port` 和 `checker_port` 为两个独立回环服务的端口。HTTPS 实验域两个端口均为 0，`gateway` 是单独核定的服务域名，检查主机为 `checks.` 加该域名。协议根为 `/v1/installations/{installation}/repositories/{repository_id}`。不跟随重定向，不接收 CLI URL、代理、分支名、目标 SHA 或检查结果。网关必须独立验证受信仓库身份和保护策略，拒绝过期写入，使用唯一意图、原子新引用、完整 PR/检查/评审列表及不可绕过的基线条件。**不是将 GitHub REST 地址直接填入此项**。如果没有这些服务能力，不启用写端。
+- `CLADE_PUBLICATION_ROOT` 为受控主机已有的独占本机目录，与源仓、设备目录、测试进程隔离。其下按完整 ChangeSet 摘要创建裸对象缓存。固定作者、意图时间、唯一父 B、T 和消息；不执行 hooks、工作树脚本或 Git 过滤器。完整机器差异与可读补丁分别保留，禁止截断，单次 Git 处理限 30 秒，单个输出限 24 MiB。材料无法及时核对时冻结而非自动重新生成。
+- `CLADE_PUBLICATION_` 后缀 `READ`、`REF`、`PR`、`REVIEW`、`VERIFY`、`CI` 的服务令牌分别绑定 `read_key/ref_key/pr_key/review_key/verify_key/ci_key`；另有 `REVIEW_PROOF`、`VERIFY_PROOF` 对应 `review_proof/verify_proof`，只在各自受信签发端与验签控制器使用。登记值都是独立材料的 SHA-256 指纹，不填明文。实际凭据来自隔离进程配置，按动作最小化；浏览器服务仅需回查身份。托管侧不接收签发密钥，GitHub 安装权限不下发给设备，测试程序和候选进程不接收上述任何身份。
+- 受信项目需冻结 `candidate` 与 `pr` 两阶段处理器及检查，不以 `stage` 代替。当前受控处理器约定 `materialize/review/checker` v1 及固定空参数，按登记摘要逐项比对。检查端凭独立受审配置解释验收，回传含精确材料、来源、时限、日志与签发记录的 `EvidenceSet`。`clade/verify-v2` 关联的是已冻结 Q 和实际检查 ID，不能证明尚未发生的评审。
+
+### 从原始记录继续
+
+`apply` 和 `query` 使用 `clade.project.v1`；`publish` 使用独立受控服务命令文件或 `-`，回执沿用在线 CLI 外层。下列示例是形状示意，必须替换成当前授权对象，不得直接在真实工作区试跑。
+
+```json
+{"op":"materialize","order":"work-1","reference":"<已封存 ChangeSet 的完整摘要>"}
+```
+
+| 顺序 | 入口和必需输入 | 结果及停止条件 |
+|---|---|---|
+| 1 | `query work.get` 获取 `change_set.digest`，再 `publish` 同一 `order,reference` 的 `materialize → review → verify` | 先复验封存字节与范围，再核对 H/T/D 和 Git Diff。作者自评、缺少逐路径证明、未解决阻断、错误签发或检查失败均不产生送审资格。|
+| 2 | `apply publish.request`，`payload={order,reference}`，首次 `base_rev=0`；浏览器由 `submit_pr` 权限持有人核对并签署 | 固定候选、完整差异、`clade/<reference>`、`main`、PR 正文、披露范围及托管绑定。送审有效期至多 900 秒，不授予合并权。|
+| 3 | `publish` 的 `publish_ref`、`create_pr`，另带 `approval` 为准确的送审卡摘要 | 两个意图及发送标记独立持久化。先查分支不存在，再条件创建并核对。只有目标 ref=H 才可创建 PR。若已确认分支而 PR 尚未发出，重新提案只能签“仅创建 PR”，不会推第二次分支。|
+| 4 | `publish` 的 `snapshot → ci → evidence` | 回读含已关闭 PR 的完整关联，核对所有文件后固定 Q，CI 之后另取独立评审。错 App、缺页、旧 head、撤评、保护或基线变化均停止。确定性变化使旧提案失效；需要新一轮时，`snapshot` 另传 `previous` 为上轮 Q，再独立执行检查、评审和签署。每个候选至多 32 个提案版本。有未决写或已有许可不得换 Q。|
+| 5 | `apply merge.request`，`payload={order,reference}`，三名独立评审后由合格人员在网页重新签署；`publish` 的 `authorize` 另传最终卡 `approval` | 签名前后和消费前重看当前事实；签名只绑定该 Q、准确检查和评审 ID、聚合摘要及完整目标。生成一次受时限约束的许可，`merge_sent=false`。这里停止。|
+
+**数据与恢复**：`query publication.get` 携带 `{order,reference}` 查看本轮 H、差异、Q 和证据。返回的许可是历史记录，不是可绕过权限检查的写令牌。`query pending` 包含新旧意图；新版仅用 `publish` 的 `check` 加原 `order,reference` 只读核实。写前先提交发送标记；超时、重启、响应丢失或 `possibly_sent` 不得再 POST。404、歧义、分页或材料缺失保留未决，不能强推、关闭 PR 或删除分支来“恢复”。检查已发生事实和核准下一步分开，权限撤销后不恢复资格。开发自然到期且尚有未完成本地取证时，以当前开发卡序号和 `{order,reference}` 申请 `work.renew`，重新评审签署，`remaining` 只允许未发本地工作，`check_only` 仅查已有动作，不重新发设备租约或更换 H。过期的检查证明不能因补记而变长。
+
+回退时先停调度和写身份，保全缓存、封存件、签署、未决意图和已观察回执。停写备份后才能升级；恢复旧程序须用升级前备份单独建库，先核对已经发生的动作，不能直接降低版本或从备份重发。当前没有真实网关或托管环境验收结论。
+
 ## 兼容与恢复
 
-[006.sql](../../crates/store/migrations/006.sql) 在迁移事务内扩展可见性视图，按首版设计为计划继承仓库，令旧索引失效并将存储升级到 v6；此后 [007.sql](../../crates/store/migrations/007.sql) 添加契约存储并升级到 v7；[008.sql](../../crates/store/migrations/008.sql) 增加工作单、动作消费与撤回记录并升级到 v8；[009.sql](../../crates/store/migrations/009.sql) 增加只读尝试与引用日志，升级到 v9；[010.sql](../../crates/store/migrations/010.sql) 增加分块与候选存储，升级到 v10。只在确认停写、备份、旧动作已排空或可查证时执行。旧库 `simulation` 标志不变；旧客户端不能继续在线访问。索引可用原 `reindex` 按新请求 ID 重建，重建前允许显式降级到权威正文搜索。旧签署 JSON、收件、发件、回执、附录和 v1/v2 事件不重写。发布页将旧版推断与实际验证退出码分栏；`actual` 仍是旧推断，不是新版逐项观察。
+[006.sql](../../crates/store/migrations/006.sql) 在迁移事务内扩展可见性视图，按首版设计为计划继承仓库，令旧索引失效并将存储升级到 v6；此后 [007.sql](../../crates/store/migrations/007.sql) 添加契约存储并升级到 v7；[008.sql](../../crates/store/migrations/008.sql) 增加工作单、动作消费与撤回记录并升级到 v8；[009.sql](../../crates/store/migrations/009.sql) 增加只读尝试与引用日志，升级到 v9；[010.sql](../../crates/store/migrations/010.sql) 增加分块与候选存储，升级到 v10；[011.sql](../../crates/store/migrations/011.sql) 增加受控提交与托管意图、提案、证据和许可，升级到 v11。只在确认停写、备份、旧动作已排空或可查证时执行。旧库 `simulation` 标志不变；旧客户端不能继续在线访问。索引可用原 `reindex` 按新请求 ID 重建，重建前允许显式降级到权威正文搜索。旧签署 JSON、收件、发件、回执、附录和 v1/v2 事件不重写。发布页将旧版推断与实际验证退出码分栏；`actual` 仍是旧推断，不是新版逐项观察。
 
 失败时迁移整笔回滚。升级后需回退先停写、保留新记录与审计，在隔离库恢复升级前备份，只读核对未决动作和实际指针，再决定切换。不得改小版本号、从备份盲发动作或复用旧授权。此过程不涉及真实发布或自动降级。

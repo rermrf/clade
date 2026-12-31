@@ -2,6 +2,10 @@
 
 Clade 是一个 Rust 2024 workspace。基于 [RFC](docs/Clade-Rust-RFC.md) 的 M0–M5，M5.5.1 新增了非 CSV 需求、设计和计划的草稿读写。已有执行和交付流程仍使用原有审批与验证契约。阶段记录见[实施计划](docs/changes/clade/plan.md)。
 
+## M5.5.6：从候选生成提交，独立批准送审与合并
+
+受控工作进程通过 `clade publish` 从封存件重建真实 Git 对象和完整 Diff。`publish.request` 与 `merge.request` 分别申请送审和合并，必须在浏览器独立签署。未决写只允许核对；`publication.get` 显示候选、提案和证据。隔离试验使用临时裸库和本机协议服务，**不连接真实 GitHub，不发送合并请求**。见[操作、隔离条件与恢复](fixtures/m5-5/README.md#publication)。
+
 ## M5.5.5：隔离多文件编辑与候选封存
 
 试验工作单可签署独立编辑能力。`clade-agentd once` 按 B 和授权范围组装原文，受控宿主应用结构化编辑，并在独立只读容器自测。封存后可通过 `work.get`、`candidate.verify`、`candidate.object` 复查候选树、差异和文件内容。**自测不是可信 CI，封存不产生目标提交、分支或 PR。** 首版仅限 SHA-256 Git 小型文本仓库与已登记的离线镜像。见[运行条件、测试和恢复](fixtures/m5-5/README.md#candidate)。
@@ -22,7 +26,7 @@ Clade 是一个 Rust 2024 workspace。基于 [RFC](docs/Clade-Rust-RFC.md) 的 M
 
 在已有专用本地 PostgreSQL 配置下，按[图书目录样例](fixtures/m5-5/README.md)依次执行 `migrate`、`apply` 和 `query`。`clade.project.v1` 草稿不要求分页字段，保存草稿不会批准、调度或交付。旧版 CSV 入口及离线重放保留。隔离回归用 `powershell -NoProfile -File tests\postgres\check.ps1 -M1`。
 
-**升级**：当前存储版本为 **10**（不是 M6 阶段）。各里程碑中的版本号指其交付时版本。升级前停写、停分发、备份并核对未决意图；用原安装类型执行 `clade migrate`，勿混用旧客户端或直接降版本。升级及回退限制见[操作说明](fixtures/m5-5/README.md)。
+**升级**：当前存储版本为 **11**（不是 M6 阶段）。各里程碑中的版本号指其交付时版本。升级前停写、停分发、备份并核对未决意图；用原安装类型执行 `clade migrate`，勿混用旧客户端或直接降版本。升级及回退限制见[操作说明](fixtures/m5-5/README.md)。
 
 ## M5：可信交付
 

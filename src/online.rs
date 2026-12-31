@@ -48,6 +48,10 @@ fn parse<T: DeserializeOwned + Serialize>(bytes: &[u8], shape: &Value) -> Result
 
 fn execute(args: &[OsString]) -> Result<Value, Error> {
     match args {
+        [op, path] if op == "publish" => {
+            let command = input(path)?;
+            Store::connect()?.publication(command)
+        }
         [op, path] if op == "deliver" => Store::connect()?.deliver(input(path)?),
         [op, id, path] if op == "device-add" => {
             let device = id

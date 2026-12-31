@@ -57,6 +57,9 @@ impl Request {
                 | Change::Acceptance { .. }
                 | Change::WorkPropose(_)
                 | Change::Control(_)
+                | Change::Renew { .. }
+                | Change::Publish { .. }
+                | Change::Merge { .. }
                 | Change::Trial(_)
                 | Change::TrialConsume(_)
                 | Change::Withdraw { .. }
@@ -109,6 +112,21 @@ enum Change {
     WorkPropose(Box<work::Proposal>),
     #[serde(rename = "work.control")]
     Control(work::context::Command),
+    #[serde(rename = "work.renew")]
+    Renew {
+        order: clade_engine::RunId,
+        reference: String,
+    },
+    #[serde(rename = "publish.request")]
+    Publish {
+        order: clade_engine::RunId,
+        reference: String,
+    },
+    #[serde(rename = "merge.request")]
+    Merge {
+        order: clade_engine::RunId,
+        reference: String,
+    },
     #[serde(rename = "work.trial")]
     Trial(work::TrialRequest),
     #[serde(rename = "work.trial.consume")]
@@ -198,6 +216,11 @@ enum Lookup {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after_contract: Option<Reference>,
     },
+    #[serde(rename = "publication.get")]
+    Publication {
+        order: clade_engine::RunId,
+        reference: String,
+    },
     #[serde(rename = "candidate.object")]
     Object {
         order: clade_engine::RunId,
@@ -271,6 +294,9 @@ impl Context<'_, '_> {
             Lookup::Registry { repo_id } => return self.registry_current(repo_id),
             Lookup::Profile { reference } => return self.get_profile(reference),
             Lookup::Acceptance { reference } => return self.get_acceptance(reference),
+            Lookup::Publication { order, reference } => {
+                return self.publication_status(order, reference);
+            }
             Lookup::Object {
                 order,
                 reference,
@@ -307,6 +333,7 @@ impl Context<'_, '_> {
             Lookup::Registry { .. }
             | Lookup::Profile { .. }
             | Lookup::Acceptance { .. }
+            | Lookup::Publication { .. }
             | Lookup::Object { .. }
             | Lookup::Verify { .. }
             | Lookup::Work { .. }
@@ -413,6 +440,15 @@ impl Context<'_, '_> {
             }
             Change::Control(cmd) => return self.control_reader(cmd, base),
             Change::WorkPropose(input) => return self.propose_work(*input, base),
+            Change::Renew { order, reference } => {
+                return self.renew_forensics(&order, &reference, base);
+            }
+            Change::Publish { order, reference } => {
+                return self.request_publication(&order, &reference, Purpose::SubmitPr, base);
+            }
+            Change::Merge { order, reference } => {
+                return self.request_publication(&order, &reference, Purpose::Merge, base);
+            }
             Change::Trial(input) => return self.propose_trial(input, base),
             Change::TrialConsume(input) => return self.consume_trial(input, base),
             Change::Withdraw {
@@ -428,6 +464,9 @@ impl Context<'_, '_> {
             | Change::Acceptance { .. }
             | Change::WorkPropose(_)
             | Change::Control(_)
+            | Change::Renew { .. }
+            | Change::Publish { .. }
+            | Change::Merge { .. }
             | Change::Trial(_)
             | Change::TrialConsume(_)
             | Change::AmendPlan { .. }
@@ -458,6 +497,9 @@ impl Context<'_, '_> {
             | Change::Acceptance { .. }
             | Change::WorkPropose(_)
             | Change::Control(_)
+            | Change::Renew { .. }
+            | Change::Publish { .. }
+            | Change::Merge { .. }
             | Change::Trial(_)
             | Change::TrialConsume(_)
             | Change::AmendPlan { .. }

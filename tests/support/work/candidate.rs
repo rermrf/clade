@@ -11,10 +11,8 @@ pub(super) fn configure(c: &mut Value) {
     c["budgets"]["bytes"] = json!(131072);
 }
 
-#[test]
-#[ignore = "isolated Docker, Chrome, PostgreSQL: check.ps1 -M3"]
-fn editor_seals_one_reconstructible_tree() {
-    let mut lab = Lab::new("work_editor");
+pub(super) fn sealed_lab(name: &'static str) -> (Lab, Vec<File>) {
+    let mut lab = Lab::new(name);
     let mut authority = parse(AUTH);
     let mut reader = parse(include_str!("../../../fixtures/m5-5/reader.json"));
     reader["capability"] = parse(include_str!("../../../fixtures/m5-5/editor-cap.json"));
@@ -47,8 +45,18 @@ fn editor_seals_one_reconstructible_tree() {
         &lab.proposal,
         Some("baseline_mismatch"),
     );
+    if matches!(name, "work_renew" | "work_elapsed") {
+        authority["ttl_seconds"] = json!(24);
+    }
     lab.authority(&authority);
     lab.propose("first", 0);
+    (lab, files)
+}
+
+#[test]
+#[ignore = "isolated Docker, Chrome, PostgreSQL: check.ps1 -M3"]
+fn editor_seals_one_reconstructible_tree() {
+    let (mut lab, files) = sealed_lab("work_editor");
     lab.browser();
     for table in [
         "jobs",

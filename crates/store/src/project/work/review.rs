@@ -80,7 +80,13 @@ impl Card {
             return Ok("blocked");
         }
         Ok(match self.step()? {
+            Step::Approved {}
+                if self.action == Purpose::Develop && self.bundle.get("restricted").is_some() =>
+            {
+                "forensics_only"
+            }
             Step::Approved {} if self.action == Purpose::Develop => "queued",
+            Step::Approved {} if self.bundle.get("publication").is_some() => "signed",
             Step::Approved {} => "trial_only",
             Step::Rejected {} => "rejected",
             Step::Human { .. } => "eligible",
@@ -107,7 +113,20 @@ impl Context<'_, '_> {
                 risk: decode(b["risk"].clone())?,
                 cost: decode(b["cost"].clone())?,
             };
-            self.development(&proposal, c.serial, start, flow)?
+            let expected = self.development(&proposal, c.serial, start, flow)?;
+            if let Some(restriction) = b.get("restricted") {
+                self.restricted_bundle(expected, restriction)?
+            } else {
+                expected
+            }
+        } else if let Some(reference) = b["publication"].as_str() {
+            self.publication_bundle(
+                &decode(b["order"].clone())?,
+                reference,
+                c.action,
+                c.serial,
+                start,
+            )?
         } else {
             self.trial_bundle(
                 &TrialRequest {
@@ -205,7 +224,13 @@ impl Context<'_, '_> {
             c.bundle["target_key"].as_str().ok_or(Error::CorruptData)?
         };
         let effects = if matches!(c.step()?, Step::Approved {}) {
-            action.effects()
+            if c.bundle.get("restricted").is_some() {
+                &["forensics"]
+            } else if c.bundle.get("confirmed_ref").is_some() {
+                &["create_pr"]
+            } else {
+                action.effects()
+            }
         } else {
             &[]
         };
@@ -289,10 +314,10 @@ impl Context<'_, '_> {
             }
         }
         let rows=self.tx.query("WITH visible AS (
-                SELECT DISTINCT work_order,action FROM clade.work_orders
+                SELECT DISTINCT ON(work_order,action) work_order,action,bundle ? 'restricted' AS restricted,bundle ? 'confirmed_ref' AS pr_only FROM clade.work_orders
                 WHERE workspace=$1 AND work_order>$2 AND (repo_id,action) IN
-                  (SELECT * FROM unnest($3::text[], $4::text[])))
-            SELECT work_order,action FROM visible JOIN
+                  (SELECT * FROM unnest($3::text[], $4::text[])) ORDER BY work_order,action,serial DESC)
+            SELECT work_order,action,restricted,pr_only FROM visible JOIN
               (SELECT DISTINCT work_order FROM visible ORDER BY work_order LIMIT 51) page USING(work_order)
             ORDER BY work_order,action",&[&ws,&after.as_ref().map_or("",RunId::as_str),&repos,&actions])?;
         let mut cards = Vec::new();
@@ -307,7 +332,14 @@ impl Context<'_, '_> {
                 break;
             }
             last = id;
-            cards.push(json!({"order":id,"action":row.get::<_,&str>(1)}));
+            let mut entry = json!({"order":id,"action":row.get::<_,&str>(1)});
+            if row.get::<_, bool>(2) {
+                entry["restricted"] = json!(true);
+            }
+            if row.get::<_, bool>(3) {
+                entry["confirmed_ref"] = json!(true);
+            }
+            cards.push(entry);
         }
         Ok(json!({"cards":cards,"more":orders>50,"last":last}))
     }
@@ -328,8 +360,19 @@ impl Context<'_, '_> {
         let mut result = json!({"bundle":b,"digest":c.hash,"current":reason.is_none(),"reason":reason,
             "consumed":c.consumed,"status":c.status()?,"approved":c.approved()?,"outbound":false,"step":step,"round":c.state.round,"rounds":c.graph.rounds,
             "seq":c.events.len(),"slots":c.state.slots.keys().collect::<Vec<_>>(),"timed_out":c.timed_out});
-        if action == Purpose::Develop && b["scope"]["reader"].is_object() {
+        if action == Purpose::Develop
+            && b.get("restricted").is_none()
+            && b["scope"]["reader"].is_object()
+        {
             self.reader_status(&c.hash, &mut result, who.is_none())?;
+        }
+        if let Some(reference) = b["publication"].as_str() {
+            let rows=self.tx.query("SELECT i.action,r.intent IS NOT NULL FROM clade.publication_intents i LEFT JOIN clade.publication_receipts r USING(workspace,intent) WHERE workspace=$1 AND i.reference=$2 AND i.action IN ('publish_ref','create_pr') ORDER BY i.sent_at",&[&self.workspace.as_str(),&reference])?;
+            result["publication_steps"] = Value::Array(
+                rows.iter()
+                    .map(|r| json!({"action":r.get::<_,&str>(0),"confirmed":r.get::<_,bool>(1)}))
+                    .collect(),
+            );
         }
         if let Some((account, role)) = who {
             let a = self.work_authority(&decode(b["repo_id"].clone())?, None)?.2;
@@ -440,7 +483,12 @@ impl Context<'_, '_> {
         let seq = (c.events.len() + 1) as i32;
         self.tx.execute("INSERT INTO clade.work_reviews(workspace,digest,seq,event,state,ceremony,account) VALUES($1,$2,$3,$4,$5,$6,$7)",
             &[&ws,&c.hash,&seq,&json!(event),&json!(next),&id,&account])?;
-        if matches!(event.decision, Action::Approve {}) && v.action == Purpose::Develop {
+        if matches!(event.decision, Action::Approve {})
+            && v.action == Purpose::Develop
+            && b.get("restricted").is_some()
+        {
+            self.tx.execute("INSERT INTO clade.work_grants(workspace,digest,effect,seq,target_key) VALUES($1,$2,'forensics',$3,$2)",&[&ws,&c.hash,&seq])?;
+        } else if matches!(event.decision, Action::Approve {}) && v.action == Purpose::Develop {
             for doc in [&binding.design, &binding.plan] {
                 if self.tx.execute("UPDATE clade.documents SET effective=head WHERE workspace=$1 AND doc=$2 AND head=$3",&[&ws,&doc.id.as_str(),&sql_number(doc.revision.0.get())?])?!=1{return Err(Error::CorruptData);}
             }
@@ -491,6 +539,9 @@ impl Context<'_, '_> {
             return refuse("not_ready");
         }
         let c = self.work_card(&r.order, r.action, None)?;
+        if c.bundle.get("publication").is_some() {
+            return refuse("not_approved");
+        }
         if c.hash != r.digest || c.serial != sql_number(serial)? {
             return refuse("target_mismatch");
         }

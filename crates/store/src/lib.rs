@@ -90,7 +90,8 @@ enum Write {
     Work(EventId),
 }
 
-const STORAGE_VERSION: i32 = 10;
+const STORAGE_VERSION: i32 = 11;
+pub use project::work::publication::Command as PublicationCommand;
 
 pub struct Store {
     client: Client,
@@ -236,6 +237,9 @@ impl Store {
         }
         if storage < 10 {
             tx.batch_execute(include_str!("../migrations/010.sql"))?;
+        }
+        if storage < 11 {
+            tx.batch_execute(include_str!("../migrations/011.sql"))?;
         }
         check_installation(&mut tx, self.simulation, false)?;
         tx.commit()?;

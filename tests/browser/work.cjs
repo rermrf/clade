@@ -55,7 +55,8 @@ const labels={develop:'批准本地开发',submit_pr:'推送此候选并创建 P
 const actionButton=(p,action)=>p.getByRole('button',{name:labels[action]+(action==='merge'?' #42':''),exact:true});
 async function open(p,action) {
   await p.reload();await settled(p);await click(p,'工作单审批');await settled(p);
-  await p.locator('.row').filter({hasText:order}).filter({hasText:labels[action]}).click();await settled(p);
+  const label=action==='submit_pr'&&get(action).bundle.confirmed_ref?'仅创建 PR（不推送、不合并）':labels[action];
+  await p.locator('.row').filter({hasText:order}).filter({hasText:label}).click();await settled(p);
   assert.equal(await p.locator('#notice').textContent(),'');
 }
 async function screen(p,action) {
@@ -93,7 +94,7 @@ async function screen(p,action) {
 async function clickSign(p,action) {
   const before=get(action);
   const sent=p.waitForRequest(r=>r.url().endsWith('/api') && r.postDataJSON()?.op==='work_decide');
-  const button=actionButton(p,action);await button.focus();
+  const button=before.bundle.confirmed_ref?p.getByRole('button',{name:'仅创建 PR（不推送、不合并）',exact:true}):actionButton(p,action);await button.focus();
   assert.ok(await button.evaluate(el=>document.activeElement===el));
   await button.press('Enter');
   assert.deepEqual((await sent).postDataJSON(),request(before));
@@ -139,8 +140,10 @@ async function readOnly(p) {
 }
 async function main() {
   const reader=process.env.CLADE_PG_DATABASE==='work_context';
-  const editor=process.env.CLADE_PG_DATABASE==='work_editor';
+  const publishing=['work_publish','work_renew','work_reconcile','work_elapsed'].includes(process.env.CLADE_PG_DATABASE);
+  const editor=publishing || process.env.CLADE_PG_DATABASE==='work_editor';
   if (!reader && !editor) assert.equal(process.env.CLADE_PG_DATABASE,'work_browser');
+  if(publishing)process.env.CLADE_PUBLICATION_READ=require('node:crypto').randomBytes(32).toString('hex');
   const server=spawn(cli,['serve'],{stdio:['ignore','ignore','pipe'],windowsHide:true,timeout:editor?240000:180000});
   let browser;
   try {
@@ -166,6 +169,10 @@ async function main() {
     };
     if(editor){
       const sign=async()=>{await three('develop');await vote(chair,'develop');};
+      if(publishing){
+        await require('./publication.cjs')({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,three,clickSign,vote,challenge});
+        return;
+      }
       await require('./candidate.cjs')({url,chair,get,apply,sign,propose,open,project});
       return;
     }
@@ -381,4 +388,4 @@ async function main() {
     console.log('PASS: replacement, withdrawal, delayed ceremony, authority expiry, independent historical rollback, account/plan/access revocation');
   } finally {server.kill();await browser?.close();answers.close();process.stdin.destroy();}
 }
-main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate)\.cjs:\d+:\d+/g));process.exitCode=1;});
+main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate|publication)\.cjs:\d+:\d+/g));process.exitCode=1;});

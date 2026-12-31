@@ -216,6 +216,22 @@ impl Context<'_, '_> {
             json!({"kind":"sealed","reference":prepared.reference,"candidate_tree":prepared.record["body"]["candidate_tree"],"diff_digest":prepared.record["body"]["diff_digest"]}),
         )
     }
+    pub(in crate::project::work) fn sealed_files(
+        &mut self,
+        b: &Value,
+        reference: &str,
+    ) -> Result<(Baseline, Vec<File>, Value)> {
+        let order = decode(b["order"].clone())?;
+        let verified = self.verify_change(&order, reference, None)?;
+        let record = &verified["record"];
+        let grant = record["body"]["development_grant"]
+            .as_str()
+            .ok_or(Error::CorruptData)?;
+        let fence: Fence = decode(record["body"]["fence"].clone())?;
+        let row=self.tx.query_one("SELECT result->'execution' FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'='collecting'",&[&self.workspace.as_str(),&grant,&fence.epoch])?;
+        let snapshot = self.materials(grant, &fence, b, decode(row.get(0))?)?;
+        Ok((snapshot.base, snapshot.bytes, record.clone()))
+    }
     pub(in crate::project) fn verify_change(
         &mut self,
         order: &RunId,

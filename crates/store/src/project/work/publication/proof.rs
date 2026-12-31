@@ -1,0 +1,186 @@
+//! Authenticated replies from the protected checker and the independent
+//! read-only reviewer. The checked process has neither signing key.
+use super::*;
+use clade_engine::project::{
+    EvidenceSet, Issuer, Verification, Verifier, candidate::hex, canonical,
+};
+use hmac::{Hmac, KeyInit, Mac};
+use sha2::Sha256;
+use std::num::NonZeroU64;
+
+struct Attestation<'a> {
+    statement: String,
+    id: EventId,
+    logs: &'a Value,
+}
+impl Verifier for Attestation<'_> {
+    fn authentic(&self, _: &Issuer, id: &EventId, digest: &str) -> bool {
+        self.id == *id && self.statement == digest
+    }
+    fn log_matches(&self, id: &EventId, sha: &str) -> bool {
+        self.logs[id.as_str()]
+            .as_str()
+            .is_some_and(|s| !s.is_empty() && s.len() <= 4096 && hash(s.as_bytes()) == sha)
+    }
+}
+impl State {
+    pub(super) fn inputs(&self, op: Op) -> Result<Inputs> {
+        let h = self.commit()?;
+        let review = self.fact(Op::Review)?;
+        let is_ci = op == Op::Ci;
+        let subject_facts = if is_ci {
+            sum("proposal", self.proposal()?)?
+        } else {
+            sum(
+                "candidate_facts",
+                &json!({"commit":h,"review":review,"context":self.change["body"]["consumed_context_ref"]}),
+            )?
+        };
+        let mut materials = vec![
+            self.reference.clone(),
+            text(&h["diff"])?.to_owned(),
+            text(&h["head"]["value"])?.to_owned(),
+            text(&h["tree"]["value"])?.to_owned(),
+            sum("review", review)?,
+        ];
+        materials.sort();
+        materials.dedup();
+        let previous_evidence = if is_ci {
+            vec![sum("publication_receipt", self.fact(Op::Verify)?)?]
+        } else {
+            vec![]
+        };
+        Ok(Inputs {
+            subject: self.subject()?,
+            stage: if is_ci { Stage::Pr } else { Stage::Candidate },
+            change_ref: self.reference.clone(),
+            subject_facts,
+            environment: None,
+            invocation_id: self.id(op)?.try_into().map_err(invalid)?,
+            attempt: NonZeroU64::MIN,
+            materials,
+            previous_evidence,
+        })
+    }
+    pub(super) fn authenticate(
+        policy: &Binding,
+        op: Op,
+        request: &Value,
+        reply: &Value,
+    ) -> Result<Vec<u8>> {
+        let key = if op == Op::Review {
+            "REVIEW_PROOF"
+        } else {
+            "VERIFY_PROOF"
+        };
+        let expected = if op == Op::Review {
+            &policy.review_proof
+        } else {
+            &policy.verify_proof
+        };
+        let secret = provider::credential(key, expected)?;
+        let proof = &reply["body"];
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|_| Error::Configuration)?;
+        mac.update(&canonical("proof", proof).map_err(invalid)?);
+        let tag = text(&reply["mac"])?;
+        require(sha256(tag), "invalid_attestation")?;
+        let raw = (0..64)
+            .step_by(2)
+            .map(|i| {
+                u8::from_str_radix(&tag[i..i + 2], 16).map_err(|_| invalid("invalid_attestation"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        mac.verify_slice(&raw)
+            .map_err(|_| invalid("invalid_attestation"))?;
+        require(
+            proof["request_digest"] == sum("publication_request", request)?
+                && proof["head"] == request["head"]
+                && proof["intent"] == request["intent"],
+            "target_mismatch",
+        )?;
+        Ok(raw)
+    }
+    pub(super) fn proof(&self, op: Op, request: &Value, reply: Value, now: u64) -> Result<Value> {
+        let raw = Self::authenticate(&self.binding, op, request, &reply)?;
+        let proof = &reply["body"];
+        if op == Op::Review {
+            let principal = &request["service"]["principal"];
+            require(
+                principal != &self.dev["author"]
+                    && principal != &self.change["body"]["device"]
+                    && proof["principal"] == *principal
+                    && proof["session"] == request["intent"],
+                "not_independent",
+            )?;
+            let observations = proof["observations"]
+                .as_array()
+                .ok_or_else(|| invalid("missing_review"))?;
+            let entries = self.change["body"]["entries"]
+                .as_array()
+                .ok_or(Error::CorruptData)?;
+            require(observations.len() == entries.len(), "missing_review")?;
+            let mut blocking = false;
+            for (review, file) in observations.iter().zip(entries) {
+                require(
+                    review["path"] == file["path"]
+                        && review["sha256"] == file["after"]["sha256"]
+                        && review["offset"]
+                            .as_u64()
+                            .is_some_and(|i| Some(i) < file["after"]["bytes"].as_u64())
+                        && matches!(review["decision"].as_str(), Some("clear" | "blocked"))
+                        && proof["logs"][text(&review["path"])?]
+                            .as_str()
+                            .is_some_and(|log| {
+                                !log.is_empty()
+                                    && log.len() <= 4096
+                                    && review["log_sha256"] == hash(log.as_bytes())
+                            }),
+                    "missing_review",
+                )?;
+                blocking |= review["decision"] == "blocked";
+            }
+            return Ok(
+                json!({"blocking":blocking,"reviewer":principal,"session":proof["session"],"observations":observations,"proof":sum("review_proof",&reply)?}),
+            );
+        }
+        let evidence: Record<EvidenceSet> = decode(proof["evidence"].clone())?;
+        let inputs = self.inputs(op)?;
+        let attestation = Attestation {
+            statement: text(&proof["statement"])?.into(),
+            id: decode(proof["attestation"].clone())?,
+            logs: &proof["logs"],
+        };
+        let statement = &evidence.body.statement;
+        require(
+            statement.started_ms >= decode(request["started_ms"].clone())?,
+            "evidence_expired",
+        )?;
+        let excluded = vec![
+            decode(self.dev["author"].clone())?,
+            decode(self.change["body"]["device"].clone())?,
+            decode(self.fact(Op::Review)?["reviewer"].clone())?,
+        ];
+        Verification {
+            registry: &self.reg,
+            profile: &self.profile,
+            spec: &self.spec,
+            expected: &inputs,
+            excluded_principals: &excluded,
+            now_ms: now,
+            deadline_ms: decode(request["expires_ms"].clone())?,
+        }
+        .verify(&evidence, &attestation)
+        .map_err(invalid)?;
+        let mut result = json!({"record":evidence,"proof":sum("evidence_proof",&reply)?,"valid_until_ms":statement.valid_until_ms,"signature":hex(&raw)});
+        if op == Op::Ci {
+            require(
+                proof["check_id"].as_u64().is_some_and(|n| n > 0)
+                    && proof["app"] == self.binding.check_app,
+                "untrusted_check",
+            )?;
+            result["check_id"] = proof["check_id"].clone();
+        }
+        Ok(result)
+    }
+}

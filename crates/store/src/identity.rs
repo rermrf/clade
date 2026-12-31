@@ -141,6 +141,40 @@ impl Store {
         Ok(result)
     }
 
+    fn preflight_vote(&mut self, input: &Request, origin: &str, session: &str) -> Result<()> {
+        if !matches!(input, Request::WorkDecide { .. } | Request::Finish { .. }) {
+            return Ok(());
+        }
+        let ws = self.workspace.as_str();
+        let vote = match input {
+            Request::WorkDecide { request } => json!(request),
+            Request::Finish { ceremony, .. } => {
+                let row=self.client.query_opt("SELECT purpose->'Work' FROM clade.ceremonies WHERE workspace=$1 AND ceremony=$2 AND browser=$3 AND origin=$4 AND expires>clock_timestamp()",&[&ws,&ceremony.as_str(),&session,&origin])?;
+                let Some(v) = row.and_then(|r| r.get::<_, Option<Value>>(0)) else {
+                    return Ok(());
+                };
+                v
+            }
+            _ => return Ok(()),
+        };
+        if vote["decision"]["action"] != "approve"
+            || !matches!(vote["action"].as_str(), Some("merge" | "submit_pr"))
+        {
+            return Ok(());
+        }
+        let row=self.client.query_opt("SELECT w.bundle->>'publication',p.account,p.duty FROM clade.work_orders w JOIN clade.sessions s USING(workspace) JOIN clade.people p USING(workspace,account) WHERE NOT p.revoked AND w.workspace=$1 AND s.origin=$2 AND s.token=$3 AND s.expires>clock_timestamp() AND w.digest=$4",&[&ws,&origin,&session,&vote["digest"].as_str()])?;
+        if let Some(row) = row
+            && let Some(reference) = row.get::<_, Option<String>>(0)
+        {
+            self.publication_preflight(
+                decode(vote)?,
+                &reference,
+                row.get(1),
+                decode(json!(row.get::<_, &str>(2)))?,
+            )?;
+        }
+        Ok(())
+    }
     pub fn browser(&mut self, origin: &str, cookie: &str, input: Request) -> Result<Response> {
         if self.simulation {
             return Err(Error::ProfileMismatch);
@@ -148,10 +182,27 @@ impl Store {
         if contains_nul(&json!(input)) {
             return refuse("invalid_input");
         }
+        let session = hash(cookie.as_bytes());
+        // Observe external facts outside any authority transaction. The vote
+        // still revalidates the identical signed target under the workspace lock.
+        let external = self.preflight_vote(&input, origin, &session);
         let mut tx = Self::transaction(&mut self.client)?;
         let ws = self.workspace.as_str();
         lock_workspace(&mut tx, ws, false)?;
-        let session = hash(cookie.as_bytes());
+        if let Err(e) = external {
+            if let Request::Finish { ceremony, .. } = &input {
+                tx.execute("DELETE FROM clade.ceremonies WHERE workspace=$1 AND ceremony=$2 AND browser=$3 AND origin=$4",&[&ws,&ceremony.as_str(),&session,&origin])?;
+                audit(
+                    &mut tx,
+                    ws,
+                    ceremony.as_str(),
+                    &json!({"browser":"publication"}),
+                    &json!({"error":"preflight_rejected"}),
+                )?;
+                tx.commit()?;
+            }
+            return Err(e);
+        }
         let id = Uuid::new_v4().to_string();
         let mut ctx = Context {
             tx: &mut tx,
