@@ -5,6 +5,8 @@ mod contract;
 pub mod delivery;
 pub mod device;
 pub mod fixed;
+pub mod legacy;
+pub mod project;
 mod replay;
 pub mod sections;
 mod transition;

@@ -1,0 +1,14 @@
+{
+  "schema": "clade.project.v1",
+  "workspace": "library",
+  "request_id": "plan-1",
+  "op": "plan",
+  "payload": {
+    "id": "P",
+    "design": {
+      "id": "D",
+      "revision": 1
+    },
+    "body": "读取目录，验证存在和不存在的书名。"
+  }
+}

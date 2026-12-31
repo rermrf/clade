@@ -1,0 +1,330 @@
+use super::*;
+use crate::worktree::git;
+use clade_engine::{
+    fixed::covers,
+    project::{
+        FileOp, GitAlgorithm, GitOid,
+        candidate::{FILE_MAX, File, TEST, oid, paths, tree_from_blobs},
+    },
+};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read, Write},
+    path::PathBuf,
+};
+
+type Files = BTreeMap<String, String>;
+pub(super) struct Snapshot {
+    pub dir: PathBuf,
+    original: Files,
+    expected: Files,
+}
+fn check(path: &Path, dir: bool) -> Result<()> {
+    let m = path.symlink_metadata().map_err(|_| "missing_file")?;
+    if m.is_symlink()
+        || (if dir {
+            !m.is_dir()
+        } else {
+            !m.is_file() || m.len() > FILE_MAX as u64
+        })
+    {
+        return Err("unsafe_file");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Stable Rust on Windows does not expose nlink. Ask the local
+        // filesystem for link names; fail closed on unsupported volumes.
+        if !dir {
+            let system = std::env::var_os("SystemRoot").ok_or("unsafe_file")?;
+            let result =
+                std::process::Command::new(PathBuf::from(system).join("System32/fsutil.exe"))
+                    .args(["hardlink", "list"])
+                    .arg(path)
+                    .env_clear()
+                    .output()
+                    .map_err(|_| "unsafe_file")?;
+            if !result.status.success()
+                || result
+                    .stdout
+                    .split(|&b| b == b'\n')
+                    .filter(|line| !line.is_empty())
+                    .count()
+                    != 1
+            {
+                return Err("unsafe_file");
+            }
+        }
+        if m.file_attributes() & 0x400 != 0 {
+            return Err("unsafe_file");
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if !dir && (m.mode() & 0o7777 != 0o644 || m.nlink() != 1) {
+            return Err("unsafe_file");
+        }
+    }
+    Ok(())
+}
+fn write(dir: &Path, path: &str, text: &str, create: bool) -> Result<()> {
+    let mut dest = dir.to_path_buf();
+    let mut parts = path.split('/');
+    let name = parts.next_back().ok_or("unsafe_path")?;
+    check(&dest, true)?;
+    for part in parts {
+        dest.push(part);
+        if !dest.try_exists().map_err(|_| "unsafe_path")? {
+            fs::create_dir(&dest).map_err(|_| "invalid_root")?;
+        }
+        check(&dest, true)?;
+    }
+    dest.push(name);
+    // Never truncate an existing inode: even an unexpected hard link cannot
+    // redirect a write outside the private instance.
+    if !create {
+        check(&dest, false)?;
+        fs::remove_file(&dest).map_err(|_| "invalid_file")?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&dest)
+        .map_err(|_| "invalid_file")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o644))
+            .map_err(|_| "invalid_file")?;
+    }
+    file.write_all(text.as_bytes()).map_err(|_| "invalid_file")
+}
+fn scan(root: &Path, dir: &Path, expected: &Files, out: &mut Files) -> Result<()> {
+    check(dir, true)?;
+    for item in fs::read_dir(dir).map_err(|_| "unsafe_file")? {
+        let path = item.map_err(|_| "unsafe_file")?.path();
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|_| "invalid_path")?
+            .to_str()
+            .ok_or("unsafe_path")?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        if expected.keys().any(|k| k.starts_with(&format!("{rel}/"))) {
+            scan(root, &path, expected, out)?;
+            continue;
+        }
+        let wanted = expected.get(&rel).ok_or("unexpected_changes")?;
+        check(&path, false)?;
+        let mut text = String::new();
+        fs::File::open(&path)
+            .and_then(|f| f.take(FILE_MAX as u64 + 1).read_to_string(&mut text))
+            .map_err(|_| "invalid_file")?;
+        if &text != wanted || out.insert(rel, text).is_some() {
+            return Err("unexpected_changes");
+        }
+    }
+    Ok(())
+}
+impl Snapshot {
+    pub async fn prepare(
+        repo: &Path,
+        root: &Path,
+        fence: &Fence,
+        plan: &EditPlan,
+        parts: &[Part],
+    ) -> Result<Self> {
+        check(root, true)?;
+        check(repo, true)?;
+        let repo = repo.canonicalize().map_err(|_| "invalid_repo")?;
+        let root = root.canonicalize().map_err(|_| "invalid_root")?;
+        let id = fence.instance.as_str();
+        if uuid::Uuid::parse_str(id)
+            .map_err(|_| "invalid_instance")?
+            .to_string()
+            != id
+            || root.starts_with(&repo)
+            || repo.starts_with(&root)
+            || !plan.base.valid()
+            || !plan.base_tree.valid()
+        {
+            return Err("invalid_checkout");
+        }
+        let base = plan.base.value.as_str();
+        let commit = git(&repo, &["cat-file", "commit", base]).await?;
+        if oid("commit", &commit) != plan.base
+            || !commit.starts_with(format!("tree {}\n", plan.base_tree.value.as_str()).as_bytes())
+        {
+            return Err("baseline_mismatch");
+        }
+        let tree = git(&repo, &["ls-tree", "-r", "-z", base]).await?;
+        let mut pairs = vec![];
+        let mut original = Files::new();
+        for entry in tree.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            let (meta, path) = std::str::from_utf8(entry)
+                .map_err(|_| "invalid_tree")?
+                .split_once('\t')
+                .ok_or("invalid_tree")?;
+            let blob = meta.strip_prefix("100644 blob ").ok_or("invalid_mode")?;
+            let key = GitOid {
+                algorithm: GitAlgorithm::Sha256,
+                value: blob.to_owned().try_into()?,
+            };
+            if covers(&plan.allowed_reads, path) {
+                let file = parts
+                    .iter()
+                    .find(|p| p.reference["source"] == "baseline" && p.reference["path"] == path)
+                    .ok_or("missing_file")?;
+                if oid("blob", file.text.as_bytes()) != key
+                    || file.reference["sha256"] != hash(file.text.as_bytes())
+                {
+                    return Err("baseline_mismatch");
+                }
+                original.insert(path.to_owned(), file.text.clone());
+            }
+            pairs.push((path, key));
+        }
+        if tree_from_blobs(&pairs)? != plan.base_tree
+            || original.len()
+                != parts
+                    .iter()
+                    .filter(|p| p.reference["source"] == "baseline")
+                    .count()
+        {
+            return Err("baseline_mismatch");
+        }
+        paths(
+            pairs.iter().map(|(p, _)| *p).chain(
+                plan.writes
+                    .iter()
+                    .filter(|w| !original.contains_key(&w.path))
+                    .map(|w| w.path.as_str()),
+            ),
+        )?;
+        let dir = root.join(id);
+        fs::create_dir(&dir).map_err(|_| "tree_exists")?;
+        for (path, text) in &original {
+            write(&dir, path, text, true)?;
+        }
+        let tree = Self {
+            dir,
+            expected: original.clone(),
+            original,
+        };
+        tree.collect()?;
+        Ok(tree)
+    }
+    pub fn edit(&mut self, plan: &EditPlan, edits: &Edits) -> Result<()> {
+        if edits.test.as_str() != TEST {
+            return Err("test_denied");
+        }
+        plan.validate(&edits.edits.iter().map(Upload::from).collect::<Vec<_>>())?;
+        self.collect()?;
+        for file in &edits.edits {
+            let old = self.original.get(&file.path);
+            let op = if old.is_some() {
+                FileOp::Modify
+            } else {
+                FileOp::Add
+            };
+            if file.text.contains('\0')
+                || old == Some(&file.text)
+                || !plan
+                    .writes
+                    .iter()
+                    .any(|w| w.path == file.path && w.ops.contains(&op))
+                || !covers(&plan.allowed_reads, &file.path)
+                || plan
+                    .toolchain
+                    .lock_inputs
+                    .iter()
+                    .any(|l| l.path == file.path)
+            {
+                return Err("path_denied");
+            }
+        }
+        for file in &edits.edits {
+            write(
+                &self.dir,
+                &file.path,
+                &file.text,
+                !self.original.contains_key(&file.path),
+            )?;
+            self.expected.insert(file.path.clone(), file.text.clone());
+        }
+        self.collect()?;
+        Ok(())
+    }
+    pub fn collect(&self) -> Result<Vec<File>> {
+        let mut out = Files::new();
+        scan(&self.dir, &self.dir, &self.expected, &mut out)?;
+        if out != self.expected {
+            return Err("unexpected_changes");
+        }
+        Ok(out
+            .into_iter()
+            .filter(|(p, t)| self.original.get(p) != Some(t))
+            .map(|(path, text)| File { path, text })
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn extra_hidden_missing_and_replaced_files_are_rejected() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("x");
+        write(root.path(), "x", "abc", true).unwrap();
+        let mut t = Snapshot {
+            dir: root.path().into(),
+            original: Files::new(),
+            expected: Files::from([("x".into(), "abc".into())]),
+        };
+        assert_eq!(t.collect().unwrap().len(), 1);
+        let links = tempfile::tempdir_in(root.path().parent().unwrap()).unwrap();
+        let linked = links.path().join("other");
+        fs::hard_link(&path, &linked).unwrap();
+        assert!(t.collect().is_err());
+        fs::remove_file(linked).unwrap();
+        fs::write(root.path().join(".ignored"), "x").unwrap();
+        assert!(t.collect().is_err());
+        fs::remove_file(root.path().join(".ignored")).unwrap();
+        fs::write(&path, [0, 1]).unwrap();
+        assert!(t.collect().is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(t.collect().is_err());
+        t.expected.clear();
+        #[cfg(windows)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let ok = std::process::Command::new("node")
+                .args([
+                    "-e",
+                    "require('node:fs').symlinkSync(process.argv[1],process.argv[2],'junction')",
+                ])
+                .arg(outside.path())
+                .arg(&path)
+                .status()
+                .unwrap();
+            assert!(ok.success());
+            assert!(check(&path, true).is_err());
+            fs::remove_dir(&path).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            write(root.path(), "x", "abc", true).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(check(&path, false).is_err());
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            fs::hard_link(&path, root.path().join("y")).unwrap();
+            assert!(check(&path, false).is_err());
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(root.path(), &path).unwrap();
+            assert!(check(&path, true).is_err());
+        }
+    }
+}

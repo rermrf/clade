@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use std::num::NonZeroU64;
 use uuid::Uuid;
 
-const LEASE: i64 = 30_000;
-const STALL: i64 = 90_000;
+pub(crate) const LEASE: i64 = 30_000;
+pub(crate) const STALL: i64 = 90_000;
 
 fn number(n: i64) -> Result<NonZeroU64> {
     u64::try_from(n)
@@ -177,6 +177,9 @@ impl Context<'_, '_> {
         let ws = self.workspace.as_str();
         let mut run = self.load(&id)?;
         self.authority(&run)?;
+        if cap.model.as_str() == clade_engine::project::candidate::EDITOR {
+            return refuse("invalid_capability");
+        }
         if !cap.valid() || cap.repository != run.log.manifest.repository || cap.pool != run.executor
         {
             return refuse("invalid_capability");
@@ -352,11 +355,19 @@ impl Context<'_, '_> {
         Ok(json!({"status":next,"epoch":epoch}))
     }
 
-    fn poll(&mut self, device: &SourceId, cap: &Capability) -> Result<Value> {
+    pub(crate) fn available(&mut self, device: &SourceId) -> Result<()> {
         let ws = self.workspace.as_str();
         let now = sql_number(self.now()?)?;
         if self.tx.query_opt("SELECT 1 FROM clade.executions WHERE workspace=$1 AND device=$2 AND ended IS NULL AND deadline>$3 AND progress>$4",
             &[&ws,&device.as_str(),&now,&(now-STALL)])?.is_some(){return refuse("device_busy");}
+        if self.tx.query_opt("SELECT 1 FROM clade.work_attempts WHERE workspace=$1 AND device=$2 AND status='leased' AND deadline>$3 AND progress>$4",
+            &[&ws,&device.as_str(),&now,&(now-STALL)])?.is_some(){return refuse("device_busy");}
+        Ok(())
+    }
+    fn poll(&mut self, device: &SourceId, cap: &Capability) -> Result<Value> {
+        self.available(device)?;
+        let ws = self.workspace.as_str();
+        let now = sql_number(self.now()?)?;
         let rows=self.tx.query("SELECT j.run,j.epoch,j.deadline,j.expected_head FROM clade.jobs j
             LEFT JOIN clade.executions e USING(workspace,run,epoch)
             WHERE j.workspace=$1 AND j.capability=$2 AND j.deadline>$3 AND j.epoch<j.attempts

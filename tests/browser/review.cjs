@@ -87,8 +87,8 @@ async function layout(p,name) {
 }
 
 async function main() {
-  assert.equal(run(['migrate']).storage_version,5);
-  assert.equal(run(['migrate']).storage_version,5);
+  assert.equal(run(['migrate']).storage_version,10);
+  assert.equal(run(['migrate']).storage_version,10);
   run(['approve','PLAN-9'],undefined,'usage');
   const service=spawn(cli,['serve'],{stdio:['ignore','ignore','pipe'],windowsHide:true});
   let browser;
@@ -128,6 +128,7 @@ async function main() {
     assert.equal(status().bundle.flow,1);
     write(fixture('m1/start'),'not_approved');
     await Promise.all(reviewers.map(detail));
+    assert.ok((await reviewers[0].locator('#content').innerText()).includes('current_page · src/tasks/**'));
     for (const p of reviewers) {
       if (p===reviewers[0]) {
         await click(p,'添加发现');

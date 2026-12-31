@@ -1,4 +1,4 @@
-//! Compiled only with `simulation`. Jobs are local and bounded; the simulated
+//! Legacy csv-v1 adapter, compiled only with `simulation`. Jobs are local and bounded; the simulated
 //! remote uses a separate commit after the dispatch transaction has ended.
 use crate::{Context, Error, Result, Task, model::Content, refuse, runs::report, sql_number};
 use clade_engine::{

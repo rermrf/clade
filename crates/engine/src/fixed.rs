@@ -1,13 +1,9 @@
 //! Fixed single-design workflow. No storage or simulated actors here.
-use crate::{CommitId, DocumentRef, Log, Manifest, RunId, SourceId};
+use crate::{CommitId, DocumentRef, Log, RunId, SourceId};
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Scope {
-    CurrentPage,
-    AllFiltered,
-}
+// Preserve the old public imports and the exact serialized Run.
+pub use crate::legacy::{Evidence, Scope};
 
 /// Git tree names, never OS paths. Only a trailing `/**` has special meaning.
 pub fn valid_path(path: &str) -> bool {
@@ -45,17 +41,6 @@ pub struct Binding {
     pub plan: DocumentRef,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Evidence {
-    pub manifest: Manifest,
-    pub base: CommitId,
-    pub head: CommitId,
-    pub path: String,
-    pub scope_ok: bool,
-    pub privacy_ok: bool,
-    pub review_ok: bool,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
     pub log: Log,
@@ -77,18 +62,6 @@ impl Run {
             generation: m.generation,
             plan: m.plan.clone(),
         }
-    }
-
-    pub fn verified(&self, head: &CommitId) -> bool {
-        self.proof.as_ref().is_some_and(|proof| {
-            proof.manifest == self.log.manifest
-                && proof.path == self.path
-                && proof.base == self.base
-                && &proof.head == head
-                && proof.scope_ok
-                && proof.privacy_ok
-                && proof.review_ok
-        })
     }
 }
 

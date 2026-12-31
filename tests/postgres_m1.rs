@@ -1,5 +1,7 @@
 //! Run with tests/postgres/check.ps1 -M1. Each call starts a new CLI process.
 #![cfg(feature = "simulation")]
+#[path = "support/project.rs"]
+mod project;
 mod support;
 use serde_json::{Value, json};
 use support::*;

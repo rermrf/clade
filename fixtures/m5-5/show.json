@@ -1,0 +1,11 @@
+{
+  "schema": "clade.project.v1",
+  "workspace": "library",
+  "op": "show",
+  "payload": {
+    "document": {
+      "id": "P",
+      "revision": 1
+    }
+  }
+}

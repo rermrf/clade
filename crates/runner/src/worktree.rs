@@ -30,13 +30,14 @@ pub(crate) fn mount(path: &Path) -> Result<String> {
     trusted_path(path)
 }
 
-async fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) async fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let mut git = Command::new("git");
     git.current_dir(repo)
         .env_clear()
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .args([
+            "--no-replace-objects",
             "--no-optional-locks",
             "--literal-pathspecs",
             "-c",

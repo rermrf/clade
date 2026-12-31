@@ -62,7 +62,7 @@ async function main() {
   const dir=fs.mkdtempSync(path.join(parent,'clade-handoff-'));
   const owner=fs.statSync(dir);
   const replies=new Map();
-  let serial=0, running, timer, instance, cleanupError, checkedImage;
+  let serial=0, running, timer, instance, cleanupError, checkedImage, editor, pendingTree;
   const lines=createInterface({input:process.stdin,crlfDelay:Infinity});
   process.stdout.on('error',()=>lines.close());
   const server=http.createServer(async (req,res)=>{
@@ -111,12 +111,26 @@ async function main() {
         if(!res)continue;
         const id=msg.body?.result?.fence?.instance;
         if(typeof id==='string' && /^[0-9a-f-]{36}$/.test(id))instance=id;
+        if(editor && msg.body?.result?.kind==='leased')pendingTree=instance;
         if(msg.drop)res.destroy();
         else res.writeHead(msg.status,{'content-type':'application/json'}).end(JSON.stringify(msg.body));
-      }else if(msg.kind==='once' && !running) {
+      }else if((msg.kind==='once'||(['context','edit'].includes(msg.kind) && checkEngine)) && !running) {
         const env={...clean,CLADE_DEVICE_PORT:String(server.address().port),CLADE_DEVICE_TOKEN:token,
           CLADE_DEVICE_REPO:repo,CLADE_DEVICE_ROOT:root,CLADE_DOCKER_ENDPOINT:endpoint};
-        const child=running=spawn(agent,['once',cap],{env,windowsHide:true,stdio:['ignore','pipe','pipe']});
+        const context=msg.kind==='context';
+        const args=context ? ['context',guest?'/app/reader-cap.json':'fixtures/m5-5/reader-cap.json'] : ['once',cap];
+        if(msg.kind==='edit') {
+          editor ??= require('./candidate-repo.cjs').repo(dir,'editor');
+          env.CLADE_DEVICE_REPO=editor.cwd;
+          for (const key of ['model_image','test_image']) {
+            assert.match(msg[key],/^[a-f0-9]{64}$/);
+            const id='sha256:'+msg[key];
+            assert.equal(docker('image','inspect',id,'--format','{{.Id}}'),id);
+          }
+          env.CLADE_MODEL_IMAGE=msg.model_image;env.CLADE_TEST_IMAGE=msg.test_image;
+          args[1]=guest?'/app/editor-cap.json':'fixtures/m5-5/editor-cap.json';
+        }
+        const child=running=spawn(agent,args,{env:context?{...clean,CLADE_DEVICE_PORT:env.CLADE_DEVICE_PORT,CLADE_DEVICE_TOKEN:token}:env,windowsHide:true,stdio:['ignore','pipe','pipe']});
         let stdout='',stderr='';
         child.stdout.on('data',buf=>{stdout+=buf;});
         child.stderr.on('data',buf=>{stderr+=buf;});
@@ -132,6 +146,23 @@ async function main() {
           }
           send({kind:'exit',code,result});
         });
+      }else if(msg.kind==='candidate-tree' && editor && !running) {
+        assert.equal(pendingTree,instance);
+        const {repo:baseline,paths}=require('./candidate-repo.cjs');
+        assert.deepEqual(fs.readdirSync(root),[instance]);
+        const snap=path.join(root,instance);
+        assert.deepEqual(fs.readdirSync(snap),['src']);
+        assert.deepEqual(fs.readdirSync(path.join(snap,'src')),['catalog']);
+        assert.deepEqual(fs.readdirSync(path.join(snap,'src/catalog')).sort(),paths.map(p=>path.basename(p)));
+        const copy=baseline(dir,'independent');
+        for(const file of paths)fs.copyFileSync(path.join(snap,file),path.join(copy.cwd,file));
+        assert.equal(editor.tree(),editor.initial);
+        assert.equal(docker('ps','-aq','--filter','label=clade.instance='+instance),'');
+        const tree=copy.tree();
+        send({kind:'candidate-tree',base:editor.base,tree,instance});
+      }else if(msg.kind==='verified' && editor && !running && pendingTree && msg.instance===pendingTree) {
+        pendingTree=undefined;
+        send({kind:'verified',instance});
       }else if(msg.kind==='inspect' && !running) {
         const [id,...rest]=fs.readdirSync(root);
         if(rest.length || !/^[0-9a-f-]{36}$/.test(id))throw Error('unexpected worktrees');
@@ -159,6 +190,7 @@ async function main() {
       },35000);
       try {await new Promise(resolve=>child.once('close',resolve));} finally {clearTimeout(stop);}
     }
+    if(pendingTree)cleanupError ??= 'candidate_unverified';
     if(interrupted || cleanupError) {
       const location=guest?'disposable=compose-peer':`retained=${path.basename(dir)}`;
       console.error(`M4 cleanup unconfirmed: instance=${instance || 'unassigned'}, ${location}, reason=${cleanupError || 'disconnected'}`);

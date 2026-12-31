@@ -56,6 +56,21 @@ impl Cli {
         self.call_with(args, input, &[])
     }
     pub fn call_with(&self, args: &[&str], input: Option<Value>, envs: &[(&str, &str)]) -> Value {
+        let (success, message) = self.invoke(args, input, envs);
+        assert_eq!(message["schema"], "clade.m1.v1");
+        if success {
+            message["result"].clone()
+        } else {
+            message
+        }
+    }
+
+    pub fn invoke(
+        &self,
+        args: &[&str],
+        input: Option<Value>,
+        envs: &[(&str, &str)],
+    ) -> (bool, Value) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_clade"))
             .envs(envs.iter().copied())
             .env("CLADE_PROFILE", self.profile)
@@ -86,15 +101,13 @@ impl Cli {
             &output.stderr
         };
         let message: Value = serde_json::from_slice(bytes).unwrap_or_else(|_| panic!("{output:?}"));
-        assert_eq!(message["schema"], "clade.m1.v1");
         if success {
             assert!(output.stderr.is_empty());
-            message["result"].clone()
         } else {
             assert_eq!(output.status.code(), Some(2));
             assert!(output.stdout.is_empty());
-            message
         }
+        (success, message)
     }
 
     pub fn apply(&self, v: Value) -> Value {

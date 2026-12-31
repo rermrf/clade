@@ -1,0 +1,8 @@
+{
+  "repository": "catalog",
+  "pool": "books",
+  "tool": "codex",
+  "mode": "review",
+  "model": "context-recorder-v1",
+  "platform": "linux-amd64"
+}

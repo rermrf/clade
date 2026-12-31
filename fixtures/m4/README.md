@@ -30,6 +30,10 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M4 -Handoff -Peer lab-b
 
 **Docker 对端**：本阶段按用户接受的 Docker 双执行环境验收。需要可运行特权容器、支持私有 cgroup 命名空间的本地 Linux amd64 引擎，以及已安装 `x86_64-unknown-linux-musl` 目标的 Rust 工具链。用 `rustup target list --installed` 核对，缺失时由管理员先安装。首次构建需下载公开镜像和依赖，不使用模型账号、API key 或私有代码仓库。脚本仅在当前进程使用 `rust-lld` 交叉编译 Linux 设备和隔离测试二进制。
 
+**v10 候选复验**：另需在获准准备环节从 `fixtures/m5-5/editor/Dockerfile`（上下文为其所在目录）构建并核验本地 `clade-editor:offline`，或传 `-EditorImage sha256:<64位小写十六进制>`。脚本向无网络对端流式导入该合成编辑器和 Node 自测镜像、核对不可变 ID。双端真实运行 `once` 并发认领，第一端封存前断开，第二端自然接管，迟到请求不得改变封存；两端独立 Git 快照与设备退出后服务端重建结果必须一致。勿把例行 M3 自动清理的临时标签作为持久来源。
+
+**离线对端前置**：在独立获准的准备环节从 `infra/peer/Dockerfile` 准备并核验本地 `clade-m4-peer:offline`（也可用 `-PeerImage sha256:<64位小写十六进制>` 指定核定镜像），同时准备执行镜像、PostgreSQL、Node、musl 目标和 Cargo 缓存。特权复验期间不拉取、不构建镜像，任一缺失须停止。除原 T06/T07/T16 外，同一随机项目再用独立测试库和真实双端 `clade-agentd context` 运行新版读协议；先断开 Linux 端，等待数据库租约自然到期，再由 Windows 端接管。验证跨设备拒读、旧请求拒绝、共享预算和丢失结束应答后的单次生效。此项不是模型调用。
+
 只有 `-PeerDocker` 会加载[额外 Compose 文件](../../infra/peer/compose.yaml)。[临时对端](../../infra/peer/Dockerfile) 使用特权模式运行内部 Docker daemon，**只能在可信专用测试环境使用**，不是针对恶意代码的安全边界。无宿主目录、控制套接字或端口映射，`network_mode: none`，内部 daemon 只监听 Unix 套接字。通过本机 Docker 管道复制测试所需文件和执行镜像，不复制整个工程或用户配置。[准备程序](../../tests/browser/docker-peer.cjs) 核对项目、服务、挂载和执行镜像，内部设备以 UID 1000 运行，能管理该临时引擎；其下的业务执行器不持有任何 Docker 套接字。
 
 成功时应看到内层 `T07/T16` 通过、`distinct Docker Engines`、`mode` 为 `docker-peer`，以及 PostgreSQL 审计与重放断言通过。设备主机名、引擎 ID 和克隆路径仅比较摘要；相同引擎不能通过。Windows 与容器内 Linux 分别运行本机版和 musl 版 `clade-agentd`。各实例首次心跳按实例标签检查正在运行的执行镜像 ID 与导入时一致。协调机负责浏览器审批，两个设备经独立标准输入输出中继通信。不是两台物理机、两台独立虚拟机或公网传输测试。脚本退出时移除本次随机项目的对端、数据库、临时卷和专属对端镜像标签，保留共享执行镜像与构建缓存。失败不会改跑其他模式。`-PeerDocker` 与 `-Peer` 互斥。

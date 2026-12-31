@@ -1,0 +1,170 @@
+{
+  "origin": "fixture",
+  "author": "author",
+  "database_role": "clade_m0",
+  "base": {
+    "algorithm": "sha1",
+    "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "tree": {
+    "algorithm": "sha1",
+    "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "locks": [
+    {
+      "path": "go.sum",
+      "content": "go.sum"
+    }
+  ],
+  "pool": "books",
+  "members": [
+    {
+      "account": "alias",
+      "principal": "person-safety",
+      "duty": "source",
+      "actions": [
+        "develop",
+        "merge"
+      ]
+    },
+    {
+      "account": "author",
+      "principal": "author",
+      "duty": "approver",
+      "actions": [
+        "develop",
+        "merge",
+        "submit_pr"
+      ]
+    },
+    {
+      "account": "chair",
+      "principal": "chair",
+      "duty": "approver",
+      "actions": [
+        "develop",
+        "merge",
+        "submit_pr"
+      ]
+    },
+    {
+      "account": "chair2",
+      "principal": "chair2",
+      "duty": "approver",
+      "actions": [
+        "develop",
+        "merge",
+        "submit_pr"
+      ]
+    },
+    {
+      "account": "limited",
+      "principal": "limited",
+      "duty": "approver",
+      "actions": [
+        "develop"
+      ]
+    },
+    {
+      "account": "merger",
+      "principal": "merger",
+      "duty": "approver",
+      "actions": [
+        "merge"
+      ]
+    },
+    {
+      "account": "officer",
+      "principal": "officer",
+      "duty": "release",
+      "actions": [
+        "promote",
+        "rollback"
+      ]
+    },
+    {
+      "account": "other",
+      "principal": "chair",
+      "duty": "release",
+      "actions": [
+        "promote",
+        "rollback"
+      ]
+    },
+    {
+      "account": "safety",
+      "principal": "person-safety",
+      "duty": "safety",
+      "actions": [
+        "develop",
+        "merge"
+      ]
+    },
+    {
+      "account": "simplicity",
+      "principal": "person-simple",
+      "duty": "simplicity",
+      "actions": [
+        "develop",
+        "merge"
+      ]
+    },
+    {
+      "account": "source",
+      "principal": "person-source",
+      "duty": "source",
+      "actions": [
+        "develop",
+        "merge"
+      ]
+    },
+    {
+      "account": "spare",
+      "principal": "spare",
+      "duty": "source",
+      "actions": [
+        "develop",
+        "merge"
+      ]
+    }
+  ],
+  "materialize": {
+    "principal": "writer",
+    "handler": {
+      "id": "materialize",
+      "version": 1,
+      "digest": "7ce005155a41089d28b8911cf56c35d259b59b84dbcbef305475f60f5485fbc2"
+    }
+  },
+  "verify": {
+    "principal": "isolated-checker",
+    "handler": {
+      "id": "checker",
+      "version": 1,
+      "digest": "d2d2328e3359f3de3515871090d1316cbcdc5383204c204f9390788c3ef8618f"
+    }
+  },
+  "review": {
+    "principal": "review-service",
+    "handler": {
+      "id": "review",
+      "version": 1,
+      "digest": "c97ace4c8fef2cee8fa0f3c9f52aab18dbd4f42438afe362ffb8f75ce4c04b84"
+    }
+  },
+  "tokenizer": {
+    "id": "bytes",
+    "version": 1,
+    "digest": "277089d91c0bdf4f2e6862ba7e4a07605119431f5d13f726dd352b06f1b206a9"
+  },
+  "required": [
+    {
+      "id": "Guide",
+      "revision": 1
+    }
+  ],
+  "context_bytes": 65536,
+  "tokens": 65536,
+  "reads": 16,
+  "ttl_seconds": 3600
+}

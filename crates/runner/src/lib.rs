@@ -1,7 +1,9 @@
 //! Local, credential-separated execution agent.
 #![forbid(unsafe_code)]
+mod candidate;
 mod codex;
 mod container;
+mod context;
 mod worktree;
 use clade_engine::device::{Capability, Change, Failure, Grant, Mode, Operation, Request, Tool};
 use serde_json::Value;
@@ -10,6 +12,10 @@ use std::time::Duration;
 use tokio::time::{Instant, timeout_at};
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+pub async fn discard_created(host: &str, instance: &str, id: &str) -> Result<()> {
+    container::Container::discard_created(host, instance, id).await
+}
 
 #[derive(Clone)]
 pub struct Client {
@@ -26,10 +32,25 @@ impl Client {
     }
 
     pub fn send(&self, request: &Request) -> Result<Value> {
+        self.send_message(request, None)
+    }
+
+    fn send_message(
+        &self,
+        request: &impl serde::Serialize,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Value> {
+        let mut timeout = Duration::from_secs(6);
+        if let Some(end) = deadline {
+            timeout = timeout.min(end.saturating_duration_since(std::time::Instant::now()));
+            if timeout.is_zero() {
+                return Err("lease_lost");
+            }
+        }
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(6)))
+            .timeout_global(Some(timeout))
             .http_status_as_error(false)
             .build()
             .into();
@@ -51,6 +72,8 @@ impl Client {
             Err(match data["error"].as_str() {
                 Some("device_busy") => "device_busy",
                 Some("unauthorized") => "unauthorized",
+                Some("context_overflow") if deadline.is_some() => "context_overflow",
+                Some("busy") if deadline.is_some() => "busy",
                 Some("busy" | "database_error") => "transport_error",
                 Some("stale_attempt" | "lease_expired" | "stale_binding" | "not_approved") => {
                     "lease_lost"

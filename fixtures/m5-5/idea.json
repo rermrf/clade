@@ -1,0 +1,12 @@
+{
+  "schema": "clade.project.v1",
+  "workspace": "library",
+  "request_id": "idea-1",
+  "op": "idea",
+  "payload": {
+    "id": "I",
+    "repository": "catalog",
+    "body": "为图书目录增加书名检索",
+    "origin": "librarian"
+  }
+}

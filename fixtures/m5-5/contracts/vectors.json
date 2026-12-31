@@ -1,0 +1,1654 @@
+{
+  "vectors": [
+    {
+      "name": "csv-current_page",
+      "registry": {
+        "kind": "registry",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "registry",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "enabled": true,
+          "allowed": {
+            "repository": "catalog",
+            "project_root": ".",
+            "target_branch": "main",
+            "targets": [
+              {
+                "id": "linux",
+                "platform": "linux-amd64",
+                "output_kind": "csv-v1"
+              }
+            ],
+            "read_rules": [
+              "src/catalog/**"
+            ],
+            "write_rules": [
+              {
+                "path": "src/catalog/export.json",
+                "ops": [
+                  "add",
+                  "modify"
+                ]
+              }
+            ],
+            "toolchain": {
+              "image_digest": "f285adc83ddeb11f84ac43fcb17121f9ef6dacfe72a291f2a214aa1472b655fc",
+              "tools": [
+                {
+                  "id": "csv-v1",
+                  "version": 1,
+                  "digest": "af1b50ccea8a5d6ea99778b15f98c86ca196fc690dc6a6452f491240b945e5ef"
+                }
+              ],
+              "lock_inputs": [
+                {
+                  "path": "inputs.lock",
+                  "sha256": "89307afbf1b8f8e2ed979fbd823822a1a3904c934d4c6caf0d0ba23a529f5df2"
+                }
+              ]
+            },
+            "handlers": [
+              {
+                "stage": "stage",
+                "id": "validate-csv-v1",
+                "version": 1,
+                "digest": "83c2fe821e3f9b033bd065505363f075ab2fabe9249b407fba1aad80c585a39e",
+                "parameter_schema": "fixed",
+                "params": [
+                  "offline"
+                ]
+              }
+            ],
+            "required_checks": [
+              "A1",
+              "A2",
+              "SMOKE"
+            ],
+            "environments": [
+              {
+                "logical": "preview",
+                "controlled_target": "sandbox",
+                "handler_ref": {
+                  "id": "validate-csv-v1",
+                  "version": 1,
+                  "digest": "83c2fe821e3f9b033bd065505363f075ab2fabe9249b407fba1aad80c585a39e"
+                }
+              }
+            ],
+            "data_class": "internal",
+            "budgets": {
+              "seconds": 120,
+              "attempts": 2,
+              "files": 4,
+              "bytes": 65536
+            }
+          },
+          "checks": [
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "A1",
+                  "version": 1,
+                  "digest": "16a36e86f6fed5d465ff332511a0ce1a863b55d364b25a7cdaa25db19abf9648"
+                },
+                "inputs": [
+                  "current_page"
+                ],
+                "expected": {
+                  "kind": "exit",
+                  "value": 0
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "exit_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            },
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "A2",
+                  "version": 1,
+                  "digest": "c8361f9b468e68c86da024270e0949ce139cb704b8d7cce586681b99f3a7ea56"
+                },
+                "inputs": [
+                  "current_page"
+                ],
+                "expected": {
+                  "kind": "exit",
+                  "value": 0
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "exit_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            },
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "SMOKE",
+                  "version": 1,
+                  "digest": "8dcdbfd3cdc611d8cc73a29afce59f7b3a3e9eda9168d8b520c72be865f0e318"
+                },
+                "inputs": [
+                  "current_page"
+                ],
+                "expected": {
+                  "kind": "exit",
+                  "value": 0
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "exit_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            }
+          ],
+          "issuer": "isolated-checker",
+          "verifier_digest": "d2d2328e3359f3de3515871090d1316cbcdc5383204c204f9390788c3ef8618f"
+        }
+      },
+      "profile": {
+        "kind": "profile",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "profile",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "policy_ref": {
+            "kind": "registry",
+            "schema": 1,
+            "workspace": "library",
+            "repo_id": "local-books",
+            "id": "registry",
+            "rev": 1,
+            "digest": "e57e2cb5f1740c9a8c17f34c86e37a1129db4f0b80de866d8e3f9c5bf7993dd3"
+          },
+          "repository": "catalog",
+          "project_root": ".",
+          "target_branch": "main",
+          "targets": [
+            {
+              "id": "linux",
+              "platform": "linux-amd64",
+              "output_kind": "csv-v1"
+            }
+          ],
+          "read_rules": [
+            "src/catalog/**"
+          ],
+          "write_rules": [
+            {
+              "path": "src/catalog/export.json",
+              "ops": [
+                "modify"
+              ]
+            }
+          ],
+          "toolchain": {
+            "image_digest": "f285adc83ddeb11f84ac43fcb17121f9ef6dacfe72a291f2a214aa1472b655fc",
+            "tools": [
+              {
+                "id": "csv-v1",
+                "version": 1,
+                "digest": "af1b50ccea8a5d6ea99778b15f98c86ca196fc690dc6a6452f491240b945e5ef"
+              }
+            ],
+            "lock_inputs": [
+              {
+                "path": "inputs.lock",
+                "sha256": "89307afbf1b8f8e2ed979fbd823822a1a3904c934d4c6caf0d0ba23a529f5df2"
+              }
+            ]
+          },
+          "handlers": [
+            {
+              "stage": "stage",
+              "id": "validate-csv-v1",
+              "version": 1,
+              "digest": "83c2fe821e3f9b033bd065505363f075ab2fabe9249b407fba1aad80c585a39e",
+              "parameter_schema": "fixed",
+              "params": [
+                "offline"
+              ]
+            }
+          ],
+          "required_checks": [
+            "A1",
+            "A2",
+            "SMOKE"
+          ],
+          "environments": [
+            {
+              "logical": "preview",
+              "controlled_target": "sandbox",
+              "handler_ref": {
+                "id": "validate-csv-v1",
+                "version": 1,
+                "digest": "83c2fe821e3f9b033bd065505363f075ab2fabe9249b407fba1aad80c585a39e"
+              }
+            }
+          ],
+          "data_class": "internal",
+          "budgets": {
+            "seconds": 60,
+            "attempts": 2,
+            "files": 4,
+            "bytes": 65536
+          }
+        }
+      },
+      "acceptance": {
+        "kind": "acceptance",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "acceptance",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "profile": {
+            "kind": "profile",
+            "schema": 1,
+            "workspace": "library",
+            "repo_id": "local-books",
+            "id": "profile",
+            "rev": 1,
+            "digest": "c7c0ab5935a277d60ec4759dad9a656797988e59d840c54cf460a228af3dfde8"
+          },
+          "requirement": {
+            "doc": {
+              "id": "I",
+              "revision": 1
+            },
+            "generation": 1,
+            "content_digest": "c6090748bb71fd22d8dec16ae5704f1b8654cea4cf751ea4d386c572826c61ec"
+          },
+          "design": {
+            "doc": {
+              "id": "D",
+              "revision": 1
+            },
+            "generation": 1,
+            "content_digest": "79fd64ae0b45c760c6ce0c75b25e14b1061068a87a9777f7de8766c03bca502e"
+          },
+          "tasks": [
+            {
+              "id": "search",
+              "depends_on": [],
+              "source": {
+                "id": "I",
+                "revision": 1
+              }
+            }
+          ],
+          "criteria": [
+            {
+              "id": "A1",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "A1",
+                "version": 1,
+                "digest": "16a36e86f6fed5d465ff332511a0ce1a863b55d364b25a7cdaa25db19abf9648"
+              },
+              "inputs": [
+                "current_page"
+              ],
+              "expected": {
+                "kind": "exit",
+                "value": 0
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "exit_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            },
+            {
+              "id": "A2",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "A2",
+                "version": 1,
+                "digest": "c8361f9b468e68c86da024270e0949ce139cb704b8d7cce586681b99f3a7ea56"
+              },
+              "inputs": [
+                "current_page"
+              ],
+              "expected": {
+                "kind": "exit",
+                "value": 0
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "exit_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            },
+            {
+              "id": "SMOKE",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "SMOKE",
+                "version": 1,
+                "digest": "8dcdbfd3cdc611d8cc73a29afce59f7b3a3e9eda9168d8b520c72be865f0e318"
+              },
+              "inputs": [
+                "current_page"
+              ],
+              "expected": {
+                "kind": "exit",
+                "value": 0
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "exit_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            }
+          ],
+          "platform_gates": [
+            "A1",
+            "A2",
+            "SMOKE"
+          ],
+          "target_id": "linux"
+        }
+      },
+      "ref": {
+        "kind": "acceptance",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "acceptance",
+        "rev": 1,
+        "digest": "9a2f153c5dc060bcdd21303cab5c304286b4651c0c5b098d258b545996f5bed6"
+      }
+    },
+    {
+      "name": "csv-all_filtered",
+      "registry": {
+        "kind": "registry",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "registry",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "enabled": true,
+          "allowed": {
+            "repository": "catalog",
+            "project_root": ".",
+            "target_branch": "main",
+            "targets": [
+              {
+                "id": "linux",
+                "platform": "linux-amd64",
+                "output_kind": "csv-v1"
+              }
+            ],
+            "read_rules": [
+              "src/catalog/**"
+            ],
+            "write_rules": [
+              {
+                "path": "src/catalog/export.json",
+                "ops": [
+                  "add",
+                  "modify"
+                ]
+              }
+            ],
+            "toolchain": {
+              "image_digest": "f285adc83ddeb11f84ac43fcb17121f9ef6dacfe72a291f2a214aa1472b655fc",
+              "tools": [
+                {
+                  "id": "csv-v1",
+                  "version": 1,
+                  "digest": "af1b50ccea8a5d6ea99778b15f98c86ca196fc690dc6a6452f491240b945e5ef"
+                }
+              ],
+              "lock_inputs": [
+                {
+                  "path": "inputs.lock",
+                  "sha256": "89307afbf1b8f8e2ed979fbd823822a1a3904c934d4c6caf0d0ba23a529f5df2"
+                }
+              ]
+            },
+            "handlers": [
+              {
+                "stage": "stage",
+                "id": "validate-csv-v1",
+                "version": 1,
+                "digest": "83c2fe821e3f9b033bd065505363f075ab2fabe9249b407fba1aad80c585a39e",
+                "parameter_schema": "fixed",
+                "params": [
+                  "offline"
+                ]
+              }
+            ],
+            "required_checks": [
+              "A1",
+              "A2",
+              "SMOKE"
+            ],
+            "environments": [
+              {
+                "logical": "preview",
+                "controlled_target": "sandbox",
+                "handler_ref": {
+                  "id": "validate-csv-v1",
+                  "version": 1,
+                  "digest": "83c2fe821e3f9b033bd065505363f075ab2fabe9249b407fba1aad80c585a39e"
+                }
+              }
+            ],
+            "data_class": "internal",
+            "budgets": {
+              "seconds": 120,
+              "attempts": 2,
+              "files": 4,
+              "bytes": 65536
+            }
+          },
+          "checks": [
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "A1",
+                  "version": 1,
+                  "digest": "16a36e86f6fed5d465ff332511a0ce1a863b55d364b25a7cdaa25db19abf9648"
+                },
+                "inputs": [
+                  "all_filtered"
+                ],
+                "expected": {
+                  "kind": "exit",
+                  "value": 0
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "exit_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            },
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "A2",
+                  "version": 1,
+                  "digest": "c8361f9b468e68c86da024270e0949ce139cb704b8d7cce586681b99f3a7ea56"
+                },
+                "inputs": [
+                  "all_filtered"
+                ],
+                "expected": {
+                  "kind": "exit",
+                  "value": 0
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "exit_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            },
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "SMOKE",
+                  "version": 1,
+                  "digest": "8dcdbfd3cdc611d8cc73a29afce59f7b3a3e9eda9168d8b520c72be865f0e318"
+                },
+                "inputs": [
+                  "all_filtered"
+                ],
+                "expected": {
+                  "kind": "exit",
+                  "value": 0
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "exit_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            }
+          ],
+          "issuer": "isolated-checker",
+          "verifier_digest": "d2d2328e3359f3de3515871090d1316cbcdc5383204c204f9390788c3ef8618f"
+        }
+      },
+      "profile": {
+        "kind": "profile",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "profile",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "policy_ref": {
+            "kind": "registry",
+            "schema": 1,
+            "workspace": "library",
+            "repo_id": "local-books",
+            "id": "registry",
+            "rev": 1,
+            "digest": "9c752ab83f39646fef4264a290b6a0ec9c70ffa645598d5ecf2962f2270a562f"
+          },
+          "repository": "catalog",
+          "project_root": ".",
+          "target_branch": "main",
+          "targets": [
+            {
+              "id": "linux",
+              "platform": "linux-amd64",
+              "output_kind": "csv-v1"
+            }
+          ],
+          "read_rules": [
+            "src/catalog/**"
+          ],
+          "write_rules": [
+            {
+              "path": "src/catalog/export.json",
+              "ops": [
+                "modify"
+              ]
+            }
+          ],
+          "toolchain": {
+            "image_digest": "f285adc83ddeb11f84ac43fcb17121f9ef6dacfe72a291f2a214aa1472b655fc",
+            "tools": [
+              {
+                "id": "csv-v1",
+                "version": 1,
+                "digest": "af1b50ccea8a5d6ea99778b15f98c86ca196fc690dc6a6452f491240b945e5ef"
+              }
+            ],
+            "lock_inputs": [
+              {
+                "path": "inputs.lock",
+                "sha256": "89307afbf1b8f8e2ed979fbd823822a1a3904c934d4c6caf0d0ba23a529f5df2"
+              }
+            ]
+          },
+          "handlers": [
+            {
+              "stage": "stage",
+              "id": "validate-csv-v1",
+              "version": 1,
+              "digest": "83c2fe821e3f9b033bd065505363f075ab2fabe9249b407fba1aad80c585a39e",
+              "parameter_schema": "fixed",
+              "params": [
+                "offline"
+              ]
+            }
+          ],
+          "required_checks": [
+            "A1",
+            "A2",
+            "SMOKE"
+          ],
+          "environments": [
+            {
+              "logical": "preview",
+              "controlled_target": "sandbox",
+              "handler_ref": {
+                "id": "validate-csv-v1",
+                "version": 1,
+                "digest": "83c2fe821e3f9b033bd065505363f075ab2fabe9249b407fba1aad80c585a39e"
+              }
+            }
+          ],
+          "data_class": "internal",
+          "budgets": {
+            "seconds": 60,
+            "attempts": 2,
+            "files": 4,
+            "bytes": 65536
+          }
+        }
+      },
+      "acceptance": {
+        "kind": "acceptance",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "acceptance",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "profile": {
+            "kind": "profile",
+            "schema": 1,
+            "workspace": "library",
+            "repo_id": "local-books",
+            "id": "profile",
+            "rev": 1,
+            "digest": "5ce2293599725ff8590f9117be92b8c0a6f502fac6b37a5a790da16664338076"
+          },
+          "requirement": {
+            "doc": {
+              "id": "I",
+              "revision": 1
+            },
+            "generation": 1,
+            "content_digest": "c6090748bb71fd22d8dec16ae5704f1b8654cea4cf751ea4d386c572826c61ec"
+          },
+          "design": {
+            "doc": {
+              "id": "D",
+              "revision": 1
+            },
+            "generation": 1,
+            "content_digest": "79fd64ae0b45c760c6ce0c75b25e14b1061068a87a9777f7de8766c03bca502e"
+          },
+          "tasks": [
+            {
+              "id": "search",
+              "depends_on": [],
+              "source": {
+                "id": "I",
+                "revision": 1
+              }
+            }
+          ],
+          "criteria": [
+            {
+              "id": "A1",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "A1",
+                "version": 1,
+                "digest": "16a36e86f6fed5d465ff332511a0ce1a863b55d364b25a7cdaa25db19abf9648"
+              },
+              "inputs": [
+                "all_filtered"
+              ],
+              "expected": {
+                "kind": "exit",
+                "value": 0
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "exit_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            },
+            {
+              "id": "A2",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "A2",
+                "version": 1,
+                "digest": "c8361f9b468e68c86da024270e0949ce139cb704b8d7cce586681b99f3a7ea56"
+              },
+              "inputs": [
+                "all_filtered"
+              ],
+              "expected": {
+                "kind": "exit",
+                "value": 0
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "exit_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            },
+            {
+              "id": "SMOKE",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "SMOKE",
+                "version": 1,
+                "digest": "8dcdbfd3cdc611d8cc73a29afce59f7b3a3e9eda9168d8b520c72be865f0e318"
+              },
+              "inputs": [
+                "all_filtered"
+              ],
+              "expected": {
+                "kind": "exit",
+                "value": 0
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "exit_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            }
+          ],
+          "platform_gates": [
+            "A1",
+            "A2",
+            "SMOKE"
+          ],
+          "target_id": "linux"
+        }
+      },
+      "ref": {
+        "kind": "acceptance",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "acceptance",
+        "rev": 1,
+        "digest": "ede9c1590042e84dfd40b8a7d4ec38bdd588f12040c01ea07c92c33dfe555d30"
+      }
+    },
+    {
+      "name": "go",
+      "registry": {
+        "kind": "registry",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "registry",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "enabled": true,
+          "allowed": {
+            "repository": "catalog",
+            "project_root": ".",
+            "target_branch": "main",
+            "targets": [
+              {
+                "id": "linux",
+                "platform": "linux-amd64",
+                "output_kind": "go"
+              }
+            ],
+            "read_rules": [
+              "src/catalog/**"
+            ],
+            "write_rules": [
+              {
+                "path": "src/catalog/search.go",
+                "ops": [
+                  "add",
+                  "modify"
+                ]
+              }
+            ],
+            "toolchain": {
+              "image_digest": "5464323ff6d7c6455739d1d67adb654f439f3c1d7feeee9735fc973b077baea1",
+              "tools": [
+                {
+                  "id": "go",
+                  "version": 1,
+                  "digest": "4cd0e21a9a0795a14ec9aa5f0e7d1abff0492565770e43eafdf1e3e8afed1f33"
+                }
+              ],
+              "lock_inputs": [
+                {
+                  "path": "go.sum",
+                  "sha256": "3295df7234525439d778f1b282d146a4f1ff6b415248aaac074e8042d9f42d63"
+                }
+              ]
+            },
+            "handlers": [
+              {
+                "stage": "stage",
+                "id": "validate-go",
+                "version": 1,
+                "digest": "2c0e2081ac9d7bb8bdc23026e8958da13248fb54b3a8489199882a063f17a129",
+                "parameter_schema": "fixed",
+                "params": [
+                  "offline"
+                ]
+              }
+            ],
+            "required_checks": [
+              "fields",
+              "status"
+            ],
+            "environments": [
+              {
+                "logical": "preview",
+                "controlled_target": "sandbox",
+                "handler_ref": {
+                  "id": "validate-go",
+                  "version": 1,
+                  "digest": "2c0e2081ac9d7bb8bdc23026e8958da13248fb54b3a8489199882a063f17a129"
+                }
+              }
+            ],
+            "data_class": "internal",
+            "budgets": {
+              "seconds": 120,
+              "attempts": 2,
+              "files": 4,
+              "bytes": 65536
+            }
+          },
+          "checks": [
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "fields",
+                  "version": 1,
+                  "digest": "bfe5d697162d90298c67c1933908741be8395838aa230408e04710909c576806"
+                },
+                "inputs": [
+                  "http"
+                ],
+                "expected": {
+                  "kind": "members",
+                  "value": [
+                    "author",
+                    "title"
+                  ]
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "members_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            },
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "status",
+                  "version": 1,
+                  "digest": "073c1634c496cdb649d1afe0a312bbb4b7e1741b271542e4a436c3b8824b1761"
+                },
+                "inputs": [
+                  "http"
+                ],
+                "expected": {
+                  "kind": "count",
+                  "value": 200
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "count_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            }
+          ],
+          "issuer": "isolated-checker",
+          "verifier_digest": "d2d2328e3359f3de3515871090d1316cbcdc5383204c204f9390788c3ef8618f"
+        }
+      },
+      "profile": {
+        "kind": "profile",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "profile",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "policy_ref": {
+            "kind": "registry",
+            "schema": 1,
+            "workspace": "library",
+            "repo_id": "local-books",
+            "id": "registry",
+            "rev": 1,
+            "digest": "a2b586a1078c0ec3ce0c72540d282ae4cb43924daeff347d53677633e01ef3d6"
+          },
+          "repository": "catalog",
+          "project_root": ".",
+          "target_branch": "main",
+          "targets": [
+            {
+              "id": "linux",
+              "platform": "linux-amd64",
+              "output_kind": "go"
+            }
+          ],
+          "read_rules": [
+            "src/catalog/**"
+          ],
+          "write_rules": [
+            {
+              "path": "src/catalog/search.go",
+              "ops": [
+                "modify"
+              ]
+            }
+          ],
+          "toolchain": {
+            "image_digest": "5464323ff6d7c6455739d1d67adb654f439f3c1d7feeee9735fc973b077baea1",
+            "tools": [
+              {
+                "id": "go",
+                "version": 1,
+                "digest": "4cd0e21a9a0795a14ec9aa5f0e7d1abff0492565770e43eafdf1e3e8afed1f33"
+              }
+            ],
+            "lock_inputs": [
+              {
+                "path": "go.sum",
+                "sha256": "3295df7234525439d778f1b282d146a4f1ff6b415248aaac074e8042d9f42d63"
+              }
+            ]
+          },
+          "handlers": [
+            {
+              "stage": "stage",
+              "id": "validate-go",
+              "version": 1,
+              "digest": "2c0e2081ac9d7bb8bdc23026e8958da13248fb54b3a8489199882a063f17a129",
+              "parameter_schema": "fixed",
+              "params": [
+                "offline"
+              ]
+            }
+          ],
+          "required_checks": [
+            "fields",
+            "status"
+          ],
+          "environments": [
+            {
+              "logical": "preview",
+              "controlled_target": "sandbox",
+              "handler_ref": {
+                "id": "validate-go",
+                "version": 1,
+                "digest": "2c0e2081ac9d7bb8bdc23026e8958da13248fb54b3a8489199882a063f17a129"
+              }
+            }
+          ],
+          "data_class": "internal",
+          "budgets": {
+            "seconds": 60,
+            "attempts": 2,
+            "files": 4,
+            "bytes": 65536
+          }
+        }
+      },
+      "acceptance": {
+        "kind": "acceptance",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "acceptance",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "profile": {
+            "kind": "profile",
+            "schema": 1,
+            "workspace": "library",
+            "repo_id": "local-books",
+            "id": "profile",
+            "rev": 1,
+            "digest": "2bc5e5cb7960c7294268acdcdcf29b191824f6447904b0cc3dab53a4e8822ec3"
+          },
+          "requirement": {
+            "doc": {
+              "id": "I",
+              "revision": 1
+            },
+            "generation": 1,
+            "content_digest": "c6090748bb71fd22d8dec16ae5704f1b8654cea4cf751ea4d386c572826c61ec"
+          },
+          "design": {
+            "doc": {
+              "id": "D",
+              "revision": 1
+            },
+            "generation": 1,
+            "content_digest": "79fd64ae0b45c760c6ce0c75b25e14b1061068a87a9777f7de8766c03bca502e"
+          },
+          "tasks": [
+            {
+              "id": "search",
+              "depends_on": [],
+              "source": {
+                "id": "I",
+                "revision": 1
+              }
+            }
+          ],
+          "criteria": [
+            {
+              "id": "fields",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "fields",
+                "version": 1,
+                "digest": "bfe5d697162d90298c67c1933908741be8395838aa230408e04710909c576806"
+              },
+              "inputs": [
+                "http"
+              ],
+              "expected": {
+                "kind": "members",
+                "value": [
+                  "author",
+                  "title"
+                ]
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "members_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            },
+            {
+              "id": "status",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "status",
+                "version": 1,
+                "digest": "073c1634c496cdb649d1afe0a312bbb4b7e1741b271542e4a436c3b8824b1761"
+              },
+              "inputs": [
+                "http"
+              ],
+              "expected": {
+                "kind": "count",
+                "value": 200
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "count_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            }
+          ],
+          "platform_gates": [
+            "fields",
+            "status"
+          ],
+          "target_id": "linux"
+        }
+      },
+      "ref": {
+        "kind": "acceptance",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "acceptance",
+        "rev": 1,
+        "digest": "1738729a9a1ccb84b855adb69bd7057679c37252e84f8d554036d65476dab9e9"
+      }
+    },
+    {
+      "name": "typescript",
+      "registry": {
+        "kind": "registry",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "registry",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "enabled": true,
+          "allowed": {
+            "repository": "catalog",
+            "project_root": ".",
+            "target_branch": "main",
+            "targets": [
+              {
+                "id": "linux",
+                "platform": "linux-amd64",
+                "output_kind": "typescript"
+              }
+            ],
+            "read_rules": [
+              "src/catalog/**"
+            ],
+            "write_rules": [
+              {
+                "path": "src/catalog/search.ts",
+                "ops": [
+                  "add",
+                  "modify"
+                ]
+              }
+            ],
+            "toolchain": {
+              "image_digest": "fba380e972b725993dbce6992376411dc60f3f86b5a4292d2786bd0cd78ace59",
+              "tools": [
+                {
+                  "id": "typescript",
+                  "version": 1,
+                  "digest": "969545dde1584d88227517c6a0c969eb716015671cd6be053b3aaf14d85aa8c8"
+                }
+              ],
+              "lock_inputs": [
+                {
+                  "path": "package-lock.json",
+                  "sha256": "053150b640a7ce75eff69d1a22cae7f0f94ad64ce9a855db544dda0929316519"
+                }
+              ]
+            },
+            "handlers": [
+              {
+                "stage": "stage",
+                "id": "validate-typescript",
+                "version": 1,
+                "digest": "fce0f82cc3849a631a04150db78b2951813098cb884fce655f6f77e744182655",
+                "parameter_schema": "fixed",
+                "params": [
+                  "offline"
+                ]
+              }
+            ],
+            "required_checks": [
+              "assets",
+              "route",
+              "types",
+              "warnings"
+            ],
+            "environments": [
+              {
+                "logical": "preview",
+                "controlled_target": "sandbox",
+                "handler_ref": {
+                  "id": "validate-typescript",
+                  "version": 1,
+                  "digest": "fce0f82cc3849a631a04150db78b2951813098cb884fce655f6f77e744182655"
+                }
+              }
+            ],
+            "data_class": "internal",
+            "budgets": {
+              "seconds": 120,
+              "attempts": 2,
+              "files": 4,
+              "bytes": 65536
+            }
+          },
+          "checks": [
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "assets",
+                  "version": 1,
+                  "digest": "8bf729ffe074caee622c02928173467e658e19e28233cff8a445819e3cae4d50"
+                },
+                "inputs": [
+                  "static"
+                ],
+                "expected": {
+                  "kind": "count",
+                  "value": 2
+                },
+                "matcher_ref": "at_least_v1",
+                "result_schema_ref": "count_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            },
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "route",
+                  "version": 1,
+                  "digest": "8a84e406c08ac9594f47222406598f7598e15c55f8044b04813e28c9dee70976"
+                },
+                "inputs": [
+                  "static"
+                ],
+                "expected": {
+                  "kind": "text",
+                  "value": "目录\r\n\"在线\"\\😀"
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "text_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            },
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "types",
+                  "version": 1,
+                  "digest": "8d8460221bf4eb295f964884b40a9ba6302a9c2af2f9b1997cbed42fda139de8"
+                },
+                "inputs": [
+                  "static"
+                ],
+                "expected": {
+                  "kind": "exit",
+                  "value": 0
+                },
+                "matcher_ref": "equal_v1",
+                "result_schema_ref": "exit_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            },
+            {
+              "stages": [
+                "stage"
+              ],
+              "rule": {
+                "check": {
+                  "id": "warnings",
+                  "version": 1,
+                  "digest": "227690d7c3030c812d93d4e09295831f6e820ab866e0d851852f1b5e4c50c5d2"
+                },
+                "inputs": [
+                  "static"
+                ],
+                "expected": {
+                  "kind": "count",
+                  "value": 0
+                },
+                "matcher_ref": "at_most_v1",
+                "result_schema_ref": "count_v1",
+                "verifier_policy_ref": "protected",
+                "log_policy": "retained",
+                "timeout_ms": 1000
+              }
+            }
+          ],
+          "issuer": "isolated-checker",
+          "verifier_digest": "d2d2328e3359f3de3515871090d1316cbcdc5383204c204f9390788c3ef8618f"
+        }
+      },
+      "profile": {
+        "kind": "profile",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "profile",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "policy_ref": {
+            "kind": "registry",
+            "schema": 1,
+            "workspace": "library",
+            "repo_id": "local-books",
+            "id": "registry",
+            "rev": 1,
+            "digest": "d020004b337e80bf57bdcc1d8bf7412b3101eaad6698d7ad0efc80a6fa075f44"
+          },
+          "repository": "catalog",
+          "project_root": ".",
+          "target_branch": "main",
+          "targets": [
+            {
+              "id": "linux",
+              "platform": "linux-amd64",
+              "output_kind": "typescript"
+            }
+          ],
+          "read_rules": [
+            "src/catalog/**"
+          ],
+          "write_rules": [
+            {
+              "path": "src/catalog/search.ts",
+              "ops": [
+                "modify"
+              ]
+            }
+          ],
+          "toolchain": {
+            "image_digest": "fba380e972b725993dbce6992376411dc60f3f86b5a4292d2786bd0cd78ace59",
+            "tools": [
+              {
+                "id": "typescript",
+                "version": 1,
+                "digest": "969545dde1584d88227517c6a0c969eb716015671cd6be053b3aaf14d85aa8c8"
+              }
+            ],
+            "lock_inputs": [
+              {
+                "path": "package-lock.json",
+                "sha256": "053150b640a7ce75eff69d1a22cae7f0f94ad64ce9a855db544dda0929316519"
+              }
+            ]
+          },
+          "handlers": [
+            {
+              "stage": "stage",
+              "id": "validate-typescript",
+              "version": 1,
+              "digest": "fce0f82cc3849a631a04150db78b2951813098cb884fce655f6f77e744182655",
+              "parameter_schema": "fixed",
+              "params": [
+                "offline"
+              ]
+            }
+          ],
+          "required_checks": [
+            "assets",
+            "route",
+            "types",
+            "warnings"
+          ],
+          "environments": [
+            {
+              "logical": "preview",
+              "controlled_target": "sandbox",
+              "handler_ref": {
+                "id": "validate-typescript",
+                "version": 1,
+                "digest": "fce0f82cc3849a631a04150db78b2951813098cb884fce655f6f77e744182655"
+              }
+            }
+          ],
+          "data_class": "internal",
+          "budgets": {
+            "seconds": 60,
+            "attempts": 2,
+            "files": 4,
+            "bytes": 65536
+          }
+        }
+      },
+      "acceptance": {
+        "kind": "acceptance",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "acceptance",
+        "rev": 1,
+        "origin": "fixture",
+        "body": {
+          "profile": {
+            "kind": "profile",
+            "schema": 1,
+            "workspace": "library",
+            "repo_id": "local-books",
+            "id": "profile",
+            "rev": 1,
+            "digest": "9c3da6ed8d92c9b213e62c70eafeb1b7e1f32628ccaafbcd0cddf855f20d667e"
+          },
+          "requirement": {
+            "doc": {
+              "id": "I",
+              "revision": 1
+            },
+            "generation": 1,
+            "content_digest": "c6090748bb71fd22d8dec16ae5704f1b8654cea4cf751ea4d386c572826c61ec"
+          },
+          "design": {
+            "doc": {
+              "id": "D",
+              "revision": 1
+            },
+            "generation": 1,
+            "content_digest": "79fd64ae0b45c760c6ce0c75b25e14b1061068a87a9777f7de8766c03bca502e"
+          },
+          "tasks": [
+            {
+              "id": "search",
+              "depends_on": [],
+              "source": {
+                "id": "I",
+                "revision": 1
+              }
+            }
+          ],
+          "criteria": [
+            {
+              "id": "assets",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "assets",
+                "version": 1,
+                "digest": "8bf729ffe074caee622c02928173467e658e19e28233cff8a445819e3cae4d50"
+              },
+              "inputs": [
+                "static"
+              ],
+              "expected": {
+                "kind": "count",
+                "value": 2
+              },
+              "matcher_ref": "at_least_v1",
+              "result_schema_ref": "count_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            },
+            {
+              "id": "route",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "route",
+                "version": 1,
+                "digest": "8a84e406c08ac9594f47222406598f7598e15c55f8044b04813e28c9dee70976"
+              },
+              "inputs": [
+                "static"
+              ],
+              "expected": {
+                "kind": "text",
+                "value": "目录\r\n\"在线\"\\😀"
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "text_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            },
+            {
+              "id": "types",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "types",
+                "version": 1,
+                "digest": "8d8460221bf4eb295f964884b40a9ba6302a9c2af2f9b1997cbed42fda139de8"
+              },
+              "inputs": [
+                "static"
+              ],
+              "expected": {
+                "kind": "exit",
+                "value": 0
+              },
+              "matcher_ref": "equal_v1",
+              "result_schema_ref": "exit_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            },
+            {
+              "id": "warnings",
+              "task": "search",
+              "source": {
+                "id": "D",
+                "revision": 1
+              },
+              "required": true,
+              "stages": [
+                "stage"
+              ],
+              "check": {
+                "id": "warnings",
+                "version": 1,
+                "digest": "227690d7c3030c812d93d4e09295831f6e820ab866e0d851852f1b5e4c50c5d2"
+              },
+              "inputs": [
+                "static"
+              ],
+              "expected": {
+                "kind": "count",
+                "value": 0
+              },
+              "matcher_ref": "at_most_v1",
+              "result_schema_ref": "count_v1",
+              "verifier_policy_ref": "protected",
+              "log_policy": "retained",
+              "timeout_ms": 1000
+            }
+          ],
+          "platform_gates": [
+            "assets",
+            "route",
+            "types",
+            "warnings"
+          ],
+          "target_id": "linux"
+        }
+      },
+      "ref": {
+        "kind": "acceptance",
+        "schema": 1,
+        "workspace": "library",
+        "repo_id": "local-books",
+        "id": "acceptance",
+        "rev": 1,
+        "digest": "fba6e23522601acfde6d59a59b173cd004196689683f886c56a90b09efb06109"
+      }
+    }
+  ],
+  "special": {
+    "😀": "\\\t\r\n\"",
+    "": "é",
+    "a": 1,
+    "order": [
+      true,
+      false,
+      -3
+    ]
+  },
+  "canonical": "clade/golden/v1\n{\"a\":1,\"order\":[true,false,-3],\"\":\"é\",\"😀\":\"\\\\\\u0009\\u000d\\u000a\\\"\"}",
+  "digest": "35b43af39630197e3adc26cb592fdb0717f6868c159f34832929f9db82671b5e"
+}

@@ -1,0 +1,14 @@
+{
+  "capability": {
+    "repository": "catalog", "pool": "books", "tool": "codex", "mode": "review",
+    "model": "context-recorder-v1", "platform": "linux-amd64"
+  },
+  "devices": ["reader-a", "reader-b"],
+  "turns": 3,
+  "optional": [
+    {"kind":"section","document":{"id":"Decision","revision":1},"sid":"s1"},
+    {"kind":"section","document":{"id":"Decision","revision":2},"sid":"s4"},
+    {"kind":"section","document":{"id":"Notes","revision":1},"sid":"s1"},
+    {"kind":"section","document":{"id":"Prior","revision":1},"sid":"s1"}
+  ]
+}

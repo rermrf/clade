@@ -216,7 +216,7 @@ fn large_rewrite(a: &str, b: &str) -> bool {
 }
 
 impl Context<'_, '_> {
-    fn version(&mut self, doc: &DocumentRef) -> Result<(Content, Outline)> {
+    pub(crate) fn version(&mut self, doc: &DocumentRef) -> Result<(Content, Outline)> {
         if self
             .tx
             .query_opt(
@@ -447,6 +447,9 @@ impl Context<'_, '_> {
             &[&self.workspace.as_str(),&doc.id.as_str(),&sql_number(doc.revision.0.get())?],
         )?;
         let source = match content {
+            Content::ProjectIdeaV1 {
+                origin, repository, ..
+            } => json!({"origin":origin,"repository":repository}),
             Content::Idea {
                 origin,
                 distinct_from,
@@ -458,10 +461,22 @@ impl Context<'_, '_> {
                 repository,
                 ..
             } => json!({"origin":origin,"class":class,"repository":repository}),
-            Content::Design {
+            Content::ProjectDesignV1 {
+                idea, repository, ..
+            }
+            | Content::Design {
                 idea, repository, ..
             } => json!({"idea":idea,"repository":repository}),
-            Content::Plan {
+            Content::ProjectPlanV1 {
+                design,
+                generation,
+                acceptance: Some(binding),
+                ..
+            } => json!({"design":design,"generation":generation,"acceptance":binding}),
+            Content::ProjectPlanV1 {
+                design, generation, ..
+            }
+            | Content::Plan {
                 design, generation, ..
             } => json!({"design":design,"generation":generation}),
         };

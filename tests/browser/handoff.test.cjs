@@ -1,7 +1,16 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {createHash}=require('node:crypto');
-const {checkPair,peerCommand,verifyTree,selection,verifyExecutor}=require('./handoff.cjs');
+const {Peer,checkPair,peerCommand,verifyTree,selection,verifyExecutor}=require('./handoff.cjs');
+
+test('invalid trailing frame does not skip peer shutdown',async()=>{
+  let resolveClosed,finished=false;
+  const peer={send(){},child:{stdin:{end(){}}},messages:(async function*(){yield {};throw Error('bad frame');})(),
+    closed:new Promise(resolve=>{resolveClosed=resolve;})};
+  const check=assert.rejects(Peer.prototype.stop.call(peer),/bad frame/).then(()=>{finished=true;});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(finished,false);resolveClosed(0);await check;
+});
 
 test('inherited peer is never authorization',t=>{
   const old=process.env.CLADE_M4_PEER;

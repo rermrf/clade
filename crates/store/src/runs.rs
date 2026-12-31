@@ -23,6 +23,21 @@ impl Context<'_, '_> {
         let ws = self.workspace.as_str();
         let params: &[&(dyn postgres::types::ToSql + Sync)] =
             &[&ws, &design.as_str(), &repository.as_str()];
+        let orders = self.tx.query(
+            "SELECT digest,bundle->'paths' FROM clade.work_orders o
+            WHERE workspace=$1 AND action='develop' AND bundle#>>'{binding,design,id}'<>$2
+            AND bundle->>'repository'=$3 AND NOT EXISTS (SELECT 1 FROM clade.work_withdrawals x
+              WHERE x.workspace=o.workspace AND x.digest=o.digest)",
+            params,
+        )?;
+        for row in orders {
+            let writes: Vec<String> = decode(row.get(1))?;
+            if writes.iter().any(|p| clade_engine::fixed::covers(paths, p)) {
+                self.tx.execute("INSERT INTO clade.work_withdrawals(workspace,digest,reason)
+                    SELECT workspace,digest,'path_overlap' FROM clade.work_orders WHERE workspace=$1 AND (digest=$2 OR bundle->>'development_digest'=$2)
+                    ON CONFLICT DO NOTHING",&[&ws,&row.get::<_,&str>(0)])?;
+            }
+        }
         let affected=self.tx.query("SELECT snapshot FROM clade.runs
             WHERE workspace=$1 AND design<>$2 AND snapshot#>>'{log,manifest,repository}'=$3 ORDER BY run",params)?;
         for row in affected {

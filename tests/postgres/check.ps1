@@ -1,9 +1,14 @@
 # All suites run in a disposable Compose project, never in the dev database.
 [CmdletBinding()]
 param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
-    [switch]$Handoff, [switch]$PeerDocker,
+    [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker,
+    [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$PeerImage,
+    [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$EditorImage,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')][string]$Peer)
 if (@($M1,$M2,$M3,$M4,$M5 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
+if ($EditorImage -and !$PeerDocker) { throw 'EditorImage requires -PeerDocker' }
+if ($PeerImage -and !$PeerDocker) { throw 'PeerImage requires -PeerDocker' }
+if ($ContextIndex -and !$M3) { throw 'ContextIndex requires -M3' }
 if ($Handoff -and !$M4) { throw 'Handoff requires -M4' }
 if ($PeerDocker -and (!$Handoff -or $PSBoundParameters.ContainsKey('Peer'))) { throw 'PeerDocker requires -M4 -Handoff without -Peer' }
 if ($PSBoundParameters.ContainsKey('Peer') -and (!$Handoff -or !$Peer)) { throw 'Peer requires -M4 -Handoff and a trusted SSH alias' }
@@ -47,13 +52,32 @@ if ($M4) {
     # Never infer remote execution from a caller's environment or Docker context.
     $settings.CLADE_M4_HANDOFF = if ($Handoff) { 'yes' } else { '' }
 }
-if ($M2) {
+if ($M3) {
+    $settings.CLADE_M4_HANDOFF = ''
+    $settings.CLADE_DOCKER_ENDPOINT=$endpoint
+    $settings.CLADE_MODEL_IMAGE=''
+    $settings.CLADE_TEST_IMAGE=''
+}
+if ($PeerDocker) {
+    $editorSource=if ($EditorImage) { $EditorImage } else { 'clade-editor:offline' }
+    $editorId=docker --host $endpoint image inspect --format '{{.Id}}' $editorSource
+    if ($LASTEXITCODE -or $editorId -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing trusted editor fixture' }
+    $testId=docker --host $endpoint image inspect --format '{{.Id}}' node:22-bookworm-slim
+    if ($LASTEXITCODE -or $testId -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing local test image' }
+    $settings.CLADE_MODEL_IMAGE=$editorId.Substring(7)
+    $settings.CLADE_TEST_IMAGE=$testId.Substring(7)
+    $settings.CARGO_NET_OFFLINE = 'true'
+    $settings.CLADE_LANCE_CONTAINER = ''
+}
+if ($M3) { $settings.CLADE_LANCE_CONTAINER = '' }
+if ($M2 -or $ContextIndex) {
     $compose += @('--profile', 'knowledge')
     $settings.CLADE_DOCKER_ENDPOINT = $endpoint
     $settings.CLADE_LANCE_CONTAINER = ''
     $settings.CLADE_EMBEDDINGS = 'local'
 }
 $previous = @{}
+$builtEditor = $false
 $builtPeer = $false
 $builtDelivery = $false
 function Build-PeerBinary([string[]]$CargoArgs) {
@@ -86,22 +110,39 @@ try {
         $env:CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = 'rust-lld'
         $linuxAgent = Build-PeerBinary @('build','--bin','clade-agentd')
         $linuxCheck = Build-PeerBinary @('test','--no-run','--lib')
-        docker --context $context build --load -t "clade-m4-peer:$name" ./infra/peer
-        if ($LASTEXITCODE) { throw 'Peer build failed' }
+        # Privileged runs never build or pull. Resolve the separately prepared,
+        # trusted local peer by immutable ID before giving it a per-run tag.
+        $sourceImage=if ($PeerImage) { $PeerImage } else { 'clade-m4-peer:offline' }
+        $imageId = docker --host $endpoint image inspect --format '{{.Id}}' $sourceImage
+        if ($LASTEXITCODE -or $imageId -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing offline peer image' }
+        $sourceTags = docker --host $endpoint image inspect --format '{{json .RepoTags}}' $imageId | ConvertFrom-Json
+        if ($LASTEXITCODE -or !($sourceTags | Where-Object { $_ -and $_ -notmatch '^<none>|^clade-m4-peer:clade-pg-' })) { throw 'Offline peer needs its own retained source tag' }
+        $peerConfig = docker --host $endpoint image inspect --format '{{json .Config}}' $imageId | ConvertFrom-Json
+        $unexpectedVolume = $peerConfig.Volumes -and ($peerConfig.Volumes.PSObject.Properties.Name | Where-Object { $_ -cne '/var/lib/docker' })
+        if ($LASTEXITCODE -or ($peerConfig.Entrypoint -join ' ') -cne '/usr/local/bin/dind dockerd --host=unix:///var/run/docker.sock --bridge=none --iptables=false --ip6tables=false --ip-forward=false --ip-masq=false' -or $peerConfig.Cmd -or $unexpectedVolume) { throw 'Invalid offline peer image' }
+        docker --host $endpoint image tag $imageId "clade-m4-peer:$name"
+        if ($LASTEXITCODE) { throw 'Cannot tag offline peer' }
         $builtPeer = $true
         $services += 'peer'
     }
     if ($M4) {
-        docker --context $context build --load -t clade-executor:0.180.0 ./infra/runner
+        if ($PeerDocker) {
+            # Never fetch tools or replace the shared tag during a privileged rehearsal.
+            docker --host $endpoint image inspect clade-executor:0.180.0 --format '{{.Id}}'
+        } else {
+            docker --context $context build --load -t clade-executor:0.180.0 ./infra/runner
+        }
         if ($LASTEXITCODE) { throw 'Executor build failed' }
         $services += 'model'
     }
-    if ($M2) {
+    if ($M2 -or $ContextIndex) {
         docker --context $context build --load -t clade-lance:0.40.0-v1 ./infra/lance
         if ($LASTEXITCODE) { throw 'Cannot build Lance SDK' }
         $services += 'lance'
     }
-    docker @compose up --no-build --wait --wait-timeout 60 @services
+    $pull = @()
+    if ($PeerDocker) { $pull = @('--pull','never') }
+    docker @compose up @pull --no-build --wait --wait-timeout 60 @services
     if ($LASTEXITCODE) { throw 'Compose services failed to start' }
 
     if ($M4) {
@@ -125,6 +166,13 @@ try {
         $selection = if ($PeerDocker) { "docker:$peerId" } elseif ($Peer) { "peer:$Peer" } else { 'local' }
         $selection | cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m4 -- --ignored --nocapture --test-threads=1
         if ($LASTEXITCODE) { throw 'M4 integration failed' }
+        if ($PeerDocker) {
+            # Like the M4 selector, never infer Docker access from inherited settings.
+            "docker:$peerId" | cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m3 -- work::context::leased_sections_and_recorded_turns --exact --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE) { throw 'Context peer verification failed' }
+            "docker:$peerId" | cargo test --locked --target-dir target/m1-integration -p clade --test postgres_m3 -- work::candidate::editor_seals_one_reconstructible_tree --exact --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE) { throw 'Candidate peer verification failed' }
+        }
         if ($Handoff) {
             node --test tests/browser/handoff.test.cjs
             if ($LASTEXITCODE) { throw 'Handoff evidence checks failed' }
@@ -140,7 +188,22 @@ try {
         if ($LASTEXITCODE) { throw 'M5 integration failed' }
         return
     }
+    if ($M2 -or $ContextIndex) {
+        $env:CLADE_LANCE_CONTAINER = docker @compose ps -q lance
+        if ($LASTEXITCODE -or $env:CLADE_LANCE_CONTAINER -notmatch '^[a-f0-9]{64}$') { throw 'Missing Lance container' }
+    }
     if ($M3) {
+        $testImage=docker --host $endpoint image inspect node:22-bookworm-slim --format '{{.Id}}'
+        if ($LASTEXITCODE -or $testImage -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing local Node test image' }
+        docker --context $context build --network=none --pull=false --load -t "clade-editor:$name" ./fixtures/m5-5/editor
+        if ($LASTEXITCODE) { throw 'Editor build failed' }
+        $builtEditor=$true
+        $modelImage=docker --host $endpoint image inspect "clade-editor:$name" --format '{{.Id}}'
+        if ($LASTEXITCODE -or $modelImage -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing editor image' }
+        $env:CLADE_MODEL_IMAGE=$modelImage.Substring(7)
+        $env:CLADE_TEST_IMAGE=$testImage.Substring(7)
+        cargo build --locked --target-dir target/m1-integration -p clade-runner
+        if ($LASTEXITCODE) { throw 'Reader build failed' }
         cargo test --locked --target-dir target/m1-integration --test postgres_m3 -- --ignored --nocapture --test-threads=1
         if ($LASTEXITCODE) { throw 'M3 integration failed' }
         return
@@ -150,8 +213,6 @@ try {
         $suite = 'postgres_m1'
         if ($M2) {
             $suite = 'postgres_m2'
-            $env:CLADE_LANCE_CONTAINER = docker @compose ps -q lance
-            if ($LASTEXITCODE -or $env:CLADE_LANCE_CONTAINER -notmatch '^[a-f0-9]{64}$') { throw 'Missing Lance container' }
         }
         # Keep CARGO_BIN_EXE_clade separate from concurrent default builds.
         cargo test --locked --features simulation --target-dir target/m1-integration --test $suite -- --ignored --nocapture --test-threads=1
@@ -186,6 +247,12 @@ try {
                 docker --host $endpoint image rm "clade-m5:$name"
                 if ($LASTEXITCODE) { throw "Docker exit $LASTEXITCODE" }
             } catch { $cleanupFailures += "delivery image: $_" }
+        }
+        if ($builtEditor) {
+            try {
+                docker --host $endpoint image rm "clade-editor:$name"
+                if ($LASTEXITCODE) { throw "Docker exit $LASTEXITCODE" }
+            } catch { $cleanupFailures += "editor image: $_" }
         }
         if ($builtPeer) {
             try {

@@ -210,3 +210,122 @@ fn log_errors_are_bounded_and_do_not_echo_input() {
         expect_error(&args, code);
     }
 }
+
+#[test]
+fn project_wire_is_explicit_and_does_not_guess_the_schema() {
+    let id = "write-1";
+    let mut input = json!({"schema":"clade.project.v1","workspace":"demo","request_id":id,
+        "op":"design","payload":{"id":"DES-35","idea":{"id":"IDEA-12","revision":1},
+        "repository":"tasks","draft":{"body":"A new design","paths":["src/**"]}}});
+    let call = |text: String| {
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_clade"))
+            .args(["apply", "-"])
+            .env_remove("CLADE_WORKSPACE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        serde_json::from_slice::<Value>(&out.stderr).unwrap()
+    };
+    let parsed = call(input.to_string());
+    assert_eq!(parsed["schema"], "clade.project.v1");
+    assert_eq!(parsed["request_id"], id);
+    assert_eq!(parsed["error"]["code"], "invalid_configuration");
+    for bad in [
+        input
+            .to_string()
+            .replace("\"body\":", "\"body\":\"repeat\",\"body\":"),
+        input
+            .to_string()
+            .replace("\"op\":", "\"op\":\"design\",\"op\":"),
+        input
+            .to_string()
+            .replace("\"paths\":", "\"scope\":\"current_page\",\"paths\":"),
+        input
+            .to_string()
+            .replace("\"payload\":", "\"approved\":true,\"payload\":"),
+        input.to_string().replace("\"design\"", "\"start\""),
+    ] {
+        assert_eq!(call(bad)["error"]["code"], "invalid_input");
+    }
+    input["schema"] = json!("clade.project.v9");
+    assert_eq!(
+        call(input.to_string())["error"]["code"],
+        "unsupported_version"
+    );
+}
+
+#[test]
+fn legacy_shape_errors_precede_database_configuration() {
+    use std::process::Stdio;
+    let mut v: Value = serde_json::from_str(include_str!("../fixtures/m1/design.json")).unwrap();
+    v["command"]["draft"]
+        .as_object_mut()
+        .unwrap()
+        .remove("scope");
+    for (verb, input) in [("apply", v), ("query", json!({"op":"unknown"}))] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_clade"))
+            .args([verb, "-"])
+            .env_remove("CLADE_WORKSPACE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+            json!({"schema":"clade.m1.v1","error":"invalid_input"})
+        );
+    }
+}
+
+#[test]
+fn profile_lookup_is_explicit_and_never_authorizes_a_write() {
+    use std::process::Stdio;
+    let input = json!({"schema":"clade.project.v1","workspace":"library","op":"registry.current","payload":{"repo_id":"local-books"}});
+    for (verb, code) in [
+        ("query", "invalid_configuration"),
+        ("apply", "invalid_input"),
+    ] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_clade"))
+            .args([verb, "-"])
+            .env_remove("CLADE_WORKSPACE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let v: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(v["schema"], "clade.project.v1");
+        assert_eq!(v["error"]["code"], code);
+    }
+}

@@ -130,6 +130,10 @@ impl Context<'_, '_> {
             "target_mismatch",
         )?;
         let (commit, contract) = self.release_source(&i.run, i.action == "rollback")?;
+        require(
+            crate::legacy::validated_receipt(&i.contract, &i.evidence).is_some(),
+            "target_mismatch",
+        )?;
         let accepted = self.tx.query_opt(
             "SELECT 1 FROM clade.as_built WHERE workspace=$1 AND run=$2 AND appendix=$3",
             &[&ws, &i.run.as_str(), &i.evidence],
@@ -225,7 +229,8 @@ impl Context<'_, '_> {
                 Err(Error::Refused(_)) => false,
                 Err(e) => return Err(e),
             };
-            cards.push(json!({"bundle":i,"digest":row.get::<_,String>(1),"current":current}));
+            let display = crate::legacy::release_display(&i.contract, &i.evidence);
+            cards.push(json!({"bundle":i,"digest":row.get::<_,String>(1),"current":current,"display":display}));
         }
         Ok(json!({"cards":cards,"more":more}))
     }

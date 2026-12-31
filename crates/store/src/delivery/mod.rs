@@ -387,18 +387,15 @@ impl Context<'_, '_> {
         let Content::Design { draft, .. } = self.current(&m.design)?.content else {
             return Err(Error::CorruptData);
         };
-        Ok(MergeContract {
-            repository: m.repository.clone(),
-            full_name: policy.name(),
-            repository_id: policy.repository_id,
-            number: m.pr.get(),
-            base: run.base,
+        Ok(crate::legacy::contract(
+            run,
             head,
-            path: run.path,
-            file_sha256: row.get(1),
-            card: row.get(0),
-            scope: draft.scope,
-        })
+            policy.name(),
+            policy.repository_id,
+            row.get(1),
+            row.get(0),
+            draft,
+        ))
     }
 
     fn current_delivery(&mut self, run: &Run) -> Result<()> {
@@ -691,7 +688,7 @@ impl Context<'_, '_> {
             if i.action == "stage" && accepted {
                 let appendix = json!({"manifest":run.log.manifest,"path":run.path,"contract":i.contract,
                     "commit":op.commit,"artifact":op.artifact,"stage":op.intent,"preview":i.evidence,"acceptance":result["receipt"],
-                    "actual":{"scope":i.contract.scope,"columns":["title","status"],"private_notes":false}});
+                    "actual":crate::legacy::inferred_actual(&i.contract)});
                 self.tx.execute(
                     "INSERT INTO clade.as_built VALUES($1,$2,$3,$4)",
                     &[&ws, &i.run.as_str(), &id, &appendix],

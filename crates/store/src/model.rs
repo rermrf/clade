@@ -1,4 +1,4 @@
-use clade_engine::fixed::{Binding, Scope};
+use crate::legacy::Draft;
 use clade_engine::sections::Kind;
 use clade_engine::{CommitId, DocumentId, DocumentRef, EventId, RepositoryId, RunId, SourceId};
 use serde::{Deserialize, Serialize};
@@ -129,14 +129,6 @@ pub enum Mutation {
     },
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Draft {
-    pub body: String,
-    pub paths: Vec<String>,
-    pub scope: Scope,
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
@@ -221,6 +213,23 @@ pub struct Permit {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum Content {
+    ProjectIdeaV1 {
+        repository: RepositoryId,
+        body: String,
+        origin: String,
+    },
+    ProjectDesignV1 {
+        idea: DocumentRef,
+        repository: RepositoryId,
+        draft: clade_engine::project::Draft,
+    },
+    ProjectPlanV1 {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acceptance: Option<Box<clade_engine::project::PlanBinding>>,
+        body: String,
+        design: DocumentRef,
+        generation: NonZeroU64,
+    },
     Page {
         class: Kind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -243,39 +252,6 @@ pub(crate) enum Content {
         body: String,
         design: DocumentRef,
         generation: NonZeroU64,
-    },
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Task {
-    Review {
-        binding: Binding,
-    },
-    Execute {
-        run: RunId,
-    },
-    Submit {
-        run: RunId,
-        head: CommitId,
-        owner: SourceId,
-        attempt: clade_engine::AttemptId,
-        epoch: NonZeroU64,
-        binding: Binding,
-    },
-    Verify {
-        run: RunId,
-        head: CommitId,
-        csv: String,
-    },
-    Dispatch {
-        run: RunId,
-    },
-    Lost {
-        run: RunId,
-    },
-    Check {
-        run: RunId,
     },
 }
 
@@ -303,8 +279,11 @@ pub struct PathContext {
 impl Content {
     pub fn body(&self) -> &str {
         match self {
+            Content::ProjectDesignV1 { draft, .. } => &draft.body,
             Content::Design { draft, .. } => &draft.body,
-            Content::Plan { body, .. }
+            Content::ProjectIdeaV1 { body, .. }
+            | Content::ProjectPlanV1 { body, .. }
+            | Content::Plan { body, .. }
             | Content::Idea { body, .. }
             | Content::Page { body, .. } => body,
         }

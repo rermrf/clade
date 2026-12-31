@@ -3,13 +3,20 @@ use postgres::{Client, NoTls};
 use serde_json::Value;
 use std::{env, process::Command};
 
+#[path = "support/work.rs"]
+mod work;
+
 fn db() -> Client {
+    database("postgres")
+}
+
+fn database(name: &str) -> Client {
     let config = |key: &str| env::var(format!("CLADE_M1_TEST_{key}")).unwrap();
     let mut client = Client::configure()
         .host("127.0.0.1")
         .port(config("PORT").parse().unwrap())
         .user("clade_m0")
-        .dbname("postgres")
+        .dbname(name)
         .password(config("PASSWORD"))
         .connect(NoTls)
         .unwrap();

@@ -9,7 +9,9 @@ pub mod identity;
 mod import;
 mod knowledge;
 mod lance;
+mod legacy;
 mod model;
+pub mod project;
 mod ranking;
 mod runs;
 mod search;
@@ -22,7 +24,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::{env, time::Duration};
 
-use model::Task;
+use legacy::Task;
 pub use model::{Mutation, Query, Request, SourceFile};
 
 #[derive(Debug)]
@@ -82,6 +84,14 @@ fn sql_number(number: u64) -> Result<i64> {
     i64::try_from(number).map_err(|_| Error::Refused(json!({"error":"out_of_range"})))
 }
 
+enum Write {
+    Apply(Request),
+    Project(project::Request),
+    Work(EventId),
+}
+
+const STORAGE_VERSION: i32 = 10;
+
 pub struct Store {
     client: Client,
     workspace: WorkspaceId,
@@ -110,7 +120,7 @@ fn check_installation(tx: &mut Transaction<'_>, simulation: bool, migrating: boo
         &[],
     )?;
     let storage = row.get::<_, i32>(0);
-    if !(storage == 5 || (migrating && matches!(storage, 1..=4)))
+    if !(storage == STORAGE_VERSION || (migrating && (1..STORAGE_VERSION).contains(&storage)))
         || row.get::<_, bool>(1) != simulation
     {
         return Err(Error::ProfileMismatch);
@@ -212,10 +222,25 @@ impl Store {
         if storage < 5 {
             tx.batch_execute(include_str!("../migrations/005.sql"))?;
         }
+        if storage < 6 {
+            tx.batch_execute(include_str!("../migrations/006.sql"))?;
+        }
+        if storage < 7 {
+            tx.batch_execute(include_str!("../migrations/007.sql"))?;
+        }
+        if storage < 8 {
+            tx.batch_execute(include_str!("../migrations/008.sql"))?;
+        }
+        if storage < 9 {
+            tx.batch_execute(include_str!("../migrations/009.sql"))?;
+        }
+        if storage < 10 {
+            tx.batch_execute(include_str!("../migrations/010.sql"))?;
+        }
         check_installation(&mut tx, self.simulation, false)?;
         tx.commit()?;
         Ok(
-            json!({"version":1, "knowledge_version":2, "storage_version":5, "simulation":self.simulation, "workspace":ws}),
+            json!({"version":1, "knowledge_version":2, "storage_version":STORAGE_VERSION, "simulation":self.simulation, "workspace":ws}),
         )
     }
 
@@ -289,19 +314,23 @@ impl Store {
         if contains_nul(&json!(request)) {
             return refuse("invalid_input");
         }
-        self.write(request.request_id, Some(request.command))
+        self.write(Write::Apply(request))
     }
 
     pub fn work(&mut self, request: EventId) -> Result<Value> {
         if !self.simulation {
             return Err(Error::SimulationDisabled);
         }
-        self.write(request, None)
+        self.write(Write::Work(request))
     }
 
-    fn write(&mut self, id: EventId, command: Option<Mutation>) -> Result<Value> {
-        let build = if matches!(command, Some(Mutation::Reindex {})) {
-            match self.prepare_index(id.as_str()) {
+    fn write(&mut self, command: Write) -> Result<Value> {
+        let build = if let Write::Apply(Request {
+            request_id,
+            command: Mutation::Reindex {},
+        }) = &command
+        {
+            match self.prepare_index(request_id.as_str()) {
                 Ok(build) => build.map(Ok),
                 Err(e @ Error::Refused(_)) => Some(Err(e)),
                 Err(e) => return Err(e),
@@ -311,22 +340,48 @@ impl Store {
         };
         let mut tx = Self::transaction(&mut self.client)?;
         let ws = self.workspace.as_str();
-        let request = id.as_str();
         lock_workspace(&mut tx, ws, self.simulation)?;
         // No cached write, review or delivery may bypass a repository hold.
         let limited = has_holds(&mut tx, ws)?;
-        if limited && !matches!(command, Some(Mutation::Reindex {})) {
+        if limited
+            && !matches!(
+                command,
+                Write::Apply(Request {
+                    command: Mutation::Reindex {},
+                    ..
+                })
+            )
+        {
             return Err(Error::Unauthorized);
         }
         // A changed file after preview must not end up in the inbox or audit
         // (including on a refused confirmation). Only store its fingerprint.
-        let payload = match &command {
-            Some(Mutation::Import { files, digest }) => {
+        let (key, payload) = match &command {
+            Write::Apply(Request {
+                request_id,
+                command: Mutation::Import { files, digest },
+            }) => {
                 let bytes = serde_json::to_vec(files).map_err(|_| Error::CorruptData)?;
-                json!({"op":"import", "digest":digest, "input_sha256":knowledge::hash(&bytes)})
+                (
+                    request_id.as_str().to_owned(),
+                    json!({"op":"import", "digest":digest, "input_sha256":knowledge::hash(&bytes)}),
+                )
             }
-            _ => json!(command),
+            Write::Apply(r) => (r.request_id.as_str().to_owned(), json!(r.command)),
+            Write::Work(id) => (id.as_str().to_owned(), Value::Null),
+            Write::Project(r) => {
+                let actor: String = tx.query_one("SELECT current_user::text", &[])?.get(0);
+                // ':' is outside EventId's alphabet; no legacy caller can alias this key.
+                let key = format!(
+                    "{}:{}:{}",
+                    project::SCHEMA,
+                    knowledge::hash(actor.as_bytes()),
+                    r.id().as_str()
+                );
+                (key, r.inbox(&actor)?)
+            }
         };
+        let request = key.as_str();
         if let Some(row) = tx.query_opt(
             "SELECT payload,result,i.access_epoch=w.access_epoch FROM clade.inbox i
              JOIN clade.workspaces w USING(workspace) WHERE workspace=$1 AND request_id=$2",
@@ -356,8 +411,10 @@ impl Store {
         };
         let outcome = if let Some(build) = build {
             build.and_then(|b| ctx.activate(b))
-        } else if let Some(input) = command {
-            ctx.mutate(input)
+        } else if let Write::Apply(input) = command {
+            ctx.mutate(input.command)
+        } else if let Write::Project(input) = command {
+            ctx.write_project(input)
         } else {
             let row = ctx.tx.query_opt("SELECT id,task,cause FROM clade.outbox WHERE workspace=$1 AND result IS NULL ORDER BY id LIMIT 1 FOR UPDATE", &[&ws])?;
             if let Some(row) = row {

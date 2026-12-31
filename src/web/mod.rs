@@ -87,12 +87,25 @@ async fn github(State(site): State<Site>, headers: HeaderMap, body: Bytes) -> Re
 }
 
 async fn device(State(site): State<Site>, headers: HeaderMap, body: Bytes) -> Response {
-    let Ok(input) = serde_json::from_slice::<clade_engine::device::Request>(&body) else {
+    use clade_engine::device::{Request as Legacy, context::Request as ContextRequest};
+    let Ok(shape) = serde_json::from_slice::<Value>(&body) else {
         return fail("invalid_input");
     };
-    if serde_json::from_slice::<Value>(&body).ok() != Some(json!(input)) {
-        return fail("invalid_input");
+    enum Message {
+        Legacy(Legacy),
+        Context(ContextRequest),
     }
+    let input = if shape.get("schema").is_some() {
+        match serde_json::from_slice::<ContextRequest>(&body) {
+            Ok(input) if shape == json!(input) => Message::Context(input),
+            _ => return fail("invalid_input"),
+        }
+    } else {
+        match serde_json::from_slice::<Legacy>(&body) {
+            Ok(input) if shape == json!(input) => Message::Legacy(input),
+            _ => return fail("invalid_input"),
+        }
+    };
     let Some(token) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -106,7 +119,11 @@ async fn device(State(site): State<Site>, headers: HeaderMap, body: Bytes) -> Re
     };
     let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        Store::connect()?.device(&token, input)
+        let mut store = Store::connect()?;
+        match input {
+            Message::Context(v2) => store.context_device(&token, v2),
+            Message::Legacy(legacy) => store.device(&token, legacy),
+        }
     })
     .await;
     let value = match result {

@@ -1,6 +1,28 @@
 # Clade
 
-Clade 是一个 Rust 2024 workspace。当前实现 [RFC](docs/Clade-Rust-RFC.md) 的 **M5 可信交付**。M4 设备只提交候选；受控服务核对 PR、评审与 CI，合并后验证制品，生产提升和回退都要另行登录浏览器签署。阶段记录见[实施计划](docs/changes/clade/plan.md)。
+Clade 是一个 Rust 2024 workspace。基于 [RFC](docs/Clade-Rust-RFC.md) 的 M0–M5，M5.5.1 新增了非 CSV 需求、设计和计划的草稿读写。已有执行和交付流程仍使用原有审批与验证契约。阶段记录见[实施计划](docs/changes/clade/plan.md)。
+
+## M5.5.5：隔离多文件编辑与候选封存
+
+试验工作单可签署独立编辑能力。`clade-agentd once` 按 B 和授权范围组装原文，受控宿主应用结构化编辑，并在独立只读容器自测。封存后可通过 `work.get`、`candidate.verify`、`candidate.object` 复查候选树、差异和文件内容。**自测不是可信 CI，封存不产生目标提交、分支或 PR。** 首版仅限 SHA-256 Git 小型文本仓库与已登记的离线镜像。见[运行条件、测试和恢复](fixtures/m5-5/README.md#candidate)。
+
+## M5.5.4：在租约内按章读取
+
+只读录制路径仅对显式登记并重新签批的试验工作单开放，使用 `clade.device.v2`。设备通过 `clade-agentd context fixtures/m5-5/reader-cap.json` 领取必需输入、选读章节并向本机录制端提交一轮输入。用 `work.get` 核对来源、预算和输入摘要。没有真实推理、文件写入或候选封存。见[只读试验、协议及恢复](fixtures/m5-5/README.md#reader)。
+
+## M5.5.3：先审批本地开发，再单独审批交付
+
+在管理员已登记的专用工作区，`work.propose` 只需基线和精确绑定，不需要目标提交或 PR。三名独立评审和非作者签批人在浏览器用通行密钥分别决定，`work.get` 可查到 `queued`。**未显式获准的工作单只排队，不向设备投递，不授权外部写入。** 送审、合并、提升和回退仅用隔离试验快照验证规则。见[工作单示例、权限与恢复](fixtures/m5-5/README.md#work)。
+
+## M5.5.2：配置和动态验收契约
+
+在 `clade.project.v1` 下用 `profile.put`、`acceptance.put` 冻结版本，再用 `plan` 绑定任务。配置只可选择管理员已登记的能力。`frozen` 是记录不可变，**不是批准、执行或交付资格**。详见[试验样例、协议和迁移](fixtures/m5-5/contracts/README.md)。
+
+## M5.5.1：通用项目草稿
+
+在已有专用本地 PostgreSQL 配置下，按[图书目录样例](fixtures/m5-5/README.md)依次执行 `migrate`、`apply` 和 `query`。`clade.project.v1` 草稿不要求分页字段，保存草稿不会批准、调度或交付。旧版 CSV 入口及离线重放保留。隔离回归用 `powershell -NoProfile -File tests\postgres\check.ps1 -M1`。
+
+**升级**：当前存储版本为 **10**（不是 M6 阶段）。各里程碑中的版本号指其交付时版本。升级前停写、停分发、备份并核对未决意图；用原安装类型执行 `clade migrate`，勿混用旧客户端或直接降版本。升级及回退限制见[操作说明](fixtures/m5-5/README.md)。
 
 ## M5：可信交付
 
@@ -13,8 +35,6 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M5
 
 脚本用独立 PostgreSQL、容器内的合成 Git 仓库和 GitHub REST 测试端实演超时核对、预演拦截、冒烟失败、生产审批和回退。测试只切换临时容器内的文件，不需要云账号或真实发布权限。`delivery-lab` 不是线上配置。详见 [M5 接口、证据和恢复](fixtures/m5/README.md)。
 
-**升级**：以下各节中的存储版本号指当时的里程碑。当前 `clade migrate` 将专用库原子升级到 **5**，保留旧安装类型和离线日志。先停写、备份，升级后不能混用旧客户端；不要把预览库当作开发库升级。
-
 ## M4：执行网络
 
 使用本机 Linux amd64 Docker 引擎、Git、Chrome 和 Node.js，在项目根目录运行：
@@ -26,7 +46,7 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M4
 
 脚本自动构建执行镜像，启动独立 PostgreSQL 和内部 Responses 测试端，通过真实 Chrome 审批后验证两个隔离的 Linux 客户端、Codex App Server 和 Prettier。无需个人 Codex 凭据。首次构建需要下载公开依赖。详见 [M4 设备、权限、恢复与验收](fixtures/m4/README.md)。
 
-追加 `-Handoff` 可让两个本机 `clade-agentd` 进程用独立 Git 副本争抢任务并等待租约自然到期。M4 双引擎验收使用 `-M4 -Handoff -PeerDocker`：需要 Rust 的 `x86_64-unknown-linux-musl` 目标，会显式启动**临时特权 DinD 容器**，只在受信测试机运行。普通 `-M4` 不会开启该特权服务。可选的物理主机模式使用独立参数 `-Peer`，详见[双机验收指南](fixtures/m4/README.md#handoff)。
+追加 `-Handoff` 可让两个本机 `clade-agentd` 进程用独立 Git 副本争抢任务并等待租约自然到期。M4 双引擎验收使用 `-M4 -Handoff -PeerDocker`：需要预先核定的本地离线镜像和 Rust 的 `x86_64-unknown-linux-musl` 目标，会显式启动**临时特权 DinD 容器**，只在受信测试机运行。普通 `-M4` 不会开启该特权服务。可选的物理主机模式使用独立参数 `-Peer`，详见[双机验收指南](fixtures/m4/README.md#handoff)。
 
 原 M3 及更早的数据库先停写、备份，再用新的 `clade migrate` 升级到存储版本 4。原来只使用示例短提交名的 M3 卡可查阅，但不能用于真实工作树调度。M4 不做 CI、合并或发布。
 

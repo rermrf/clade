@@ -1,0 +1,143 @@
+# M5.5.1 · 图书目录检索草稿
+
+[项目入口](../../README.md) · [协议与版本边界](../../docs/changes/clade-m5-5/spec.md#flow) · [真实 CLI 回归](../../tests/support/project.rs)
+
+这是**文档**示例，不是可执行的项目配置。新协议没有分页范围，也没有批准、调度、构建或发布操作。未给已有 CSV 记录增加默认值。两个入口的请求 ID 隔离，**文档 ID 共用同一工作区命名空间**，不能借相同 ID 改换文档种类或仓库。
+
+## 只在专用测试库运行
+
+无需手动配库的方式：在项目根目录执行 `powershell -NoProfile -File tests\postgres\check.ps1 -M1`。它创建临时 Docker 项目，执行本阶段测试及原 M1 套件并清理，不接触已有工作区。与其他 `check.ps1` 套件串行执行。
+
+手动查看：按[根目录 M1 说明](../../README.md)准备独立空库及 `CLADE_PG_*`，保持原安装类型。使用未占用的 `library` 工作区，命令在仓库根目录执行：
+
+```powershell
+$env:CLADE_WORKSPACE = 'library'
+cargo run --locked --quiet -- migrate
+cargo run --locked --quiet -- apply fixtures/m5-5/idea.json
+cargo run --locked --quiet -- apply fixtures/m5-5/design.json
+cargo run --locked --quiet -- apply fixtures/m5-5/plan.json
+cargo run --locked --quiet -- query fixtures/m5-5/show.json
+```
+
+三次写入产生 `I@1 → D@1 → P@1`，状态为 `draft`，`effective` 为空。`query show` 返回精确历史内容以及当前 `head/effective/generation`。可以对照 [idea](idea.json)、[design](design.json)、[plan](plan.json)、[show](show.json) 的完整 JSON。
+
+## 修订与比较
+
+`apply` 和 `query` 都接受 JSON 文件或 `-`。示例中每行分别作为一次输入，使用 UTF-8。第一行为 `apply`，第二行为 `query`，第三行为 `apply`：
+
+```jsonl
+{"schema":"clade.project.v1","workspace":"library","request_id":"design-2","base_rev":1,"op":"design","payload":{"id":"D","repository":"catalog","idea":{"id":"I","revision":1},"draft":{"body":"匹配书名或副标题。","paths":["src/catalog/**","tests/search.rs"]}}}
+{"schema":"clade.project.v1","workspace":"library","op":"compare","payload":{"document":{"id":"D","revision":2},"base_rev":1}}
+{"schema":"clade.project.v1","workspace":"library","request_id":"plan-2","base_rev":1,"op":"plan","payload":{"id":"P","design":{"id":"D","revision":2},"body":"增加副标题用例。"}}
+```
+
+- 新建省略 `base_rev` 或使用 0；同名修订必须提供当前头的 `base_rev`。正文非空、最多 65536 字节，设计 `draft` 仅接收 `body` 和 `paths`（1–32 条，沿用 Git 相对路径和尾部 `/**`）。需求的仓库、设计的仓库与需求 ID、计划的设计 ID 固定。更新引用须指向现行版本，计划从设计取得代次，需求不能跨仓使用。
+- 同一调用身份、协议、工作区中，用同一请求 ID 重投相同写入返回原决定；改载荷返回 `request_id_conflict`。旧基线返回 `revision_conflict` 和变化字段，不覆盖新头。`compare` 只比较同一文档的两个精确修订，示例结果为 `/draft/body`、`/draft/paths`。冲突或改动后需以新 ID 重新提交。
+- `restore` 写入的 `payload` 是 `{ "id":"D", "revision":1 }`，外层带当前 `base_rev`；只追加旧内容，依赖过时拒绝，不恢复批准。已生效设计只能用 `amend`（同 `design` 的完整载荷）追加修订；草稿自身不生效，开发审批另见[工作单](#work)。普通设计修订后原计划仍可读，必须显式重绑，不隐式升级。
+- `show/outline/export/lineage` 的读取载荷都用 [show.json](show.json) 的 `document`，`read` 另带 `sid`。原 M2 搜索和章节投影仍按仓库可见性工作，草稿命中不代表路径授权。隔离仓库的旧版本、计划及索引均不得用来取回正文。
+- 正确识别新版后，输出回显 `schema`、写请求的合法 `request_id` 和 `result`；业务或格式错误在 stderr 返回 `error` 对象（`code/ref/retry`），退出 2。`retry` 仅表示可以用**原 ID 和原载荷**重查请求结果。无法读文件或解析出信封时沿用旧错误形状。未知 schema 拒绝，不退回其他解释器。
+
+## 可选的精确计划绑定
+
+无契约的原草稿仍可读写。M5.5.2 在相同信封内增加了[配置、动态验收与影响查询](contracts/README.md)。一旦计划绑定验收，后续修订不能隐式移除绑定。新版 `show` 为现行修订返回 `revision_ref`，供冻结时精确引用。
+
+<a id="work"></a>
+
+## M5.5.3 · 工作单审批
+
+**复验**：在项目根目录运行 `powershell -NoProfile -File tests\postgres\check.ps1 -M3`，使用已安装的 Chrome、Node、Playwright Core、Rust 和本机 Docker。脚本校验随机 PostgreSQL 数据目录，再创建单独数据库。无需真实账号、GitHub 或推理服务。
+
+[夹具驱动](../../tests/support/work.rs) 从 [Go 向量](contracts/vectors.json) 扩展出修改 `src/catalog/search.go` 和新增 `src/catalog/test.go` 两个写规则。先执行 `migrate`，经 `apply` 建 I、D 和同仓库规范页 Guide；管理员登记注册表；经 `registry.current` 取回当前 Ref，再依次 `profile.put → acceptance.put → plan` 并发布 [M3 图](../m3/review.yaml)。所有新引用均以本次响应为准，不能拿原向量中的旧摘要代替。试验用非模拟安装来验证真正的 WebAuthn 流程，输入来源始终是 `fixture`。
+
+**信任边界**：项目请求不能登记管理员授权。[008.sql](../../crates/store/migrations/008.sql) 的 `work_authorities(workspace,repo_id,rev,policy_rev,record)` 由数据库所有者通过参数化 SQL 追加。第一版 `rev=1`，后继连续；`policy_rev` 必须匹配同一工作区及稳定仓库 ID 的现行注册表。`record` 是原始 UTF-8 JSON，见[仅供隔离测试的合成样例](authority.json)。真实使用时必须从独立可信来源核定以下输入，不能信任待审项目提交的副本：
+
+- 来源域、数据库角色与作者主体，带算法的基线提交及树，匹配工具链登记的锁文件路径和原文。服务端对原文字节重算摘要；此处不扫描本机 Git。测试样本的 OID、处理器和主体仅是合成输入。
+- 设备池、独立的本地提交生成、检查和只读复核身份及处理器版本，检查者与签发摘要对应注册表。按账号排序的 `members` 明列自然人主体、职责和动作，不从旧角色推导新权。按 ID 排序的 `required` 只列当前、同仓库、明确核定的规范页修订。分词器、上下文字节、保守 token 上限、读取次数和有效期都必须明确。
+
+**命令**：继续使用 `clade.project.v1` 信封。以下为[浏览器试验](../../tests/browser/work.cjs)的操作顺序，不是给现有数据库的登记脚本。
+
+| 入口 | 精确输入与语义 |
+|---|---|
+| `apply / work.propose` | `payload={order,plan,profile,spec,base,paths,risk,cost}`。`plan` 是文档 ID 和修订，`profile/spec` 为完整 Ref，`base` 为登记的 GitOID，`paths` 等于该配置按字节升序的完整写集。首次 `base_rev=0`；同单同计划换卡须传上一序号及新请求 ID。返回摘要与截止时间，不是授权。|
+| `serve` → 工作单审批 | 用 `invite` 登记并在浏览器注册各独立测试账号。每名评审、审批人分别验证通行密钥。只有签批事务重验通过才使设计和计划生效，形成单次 `activate`；封存后只允许对同一候选执行相应本地取证。|
+| `query / work.get` | `payload={order}` 默认读开发卡，可另带 `action` 和 `serial` 读具体历史。查看 `status/current/reason/approved/consumed`；`queued` 不等于已领单。原请求重试只重放原响应，不复活资格。|
+| `apply / work.withdraw` | 工作区数据库所有者传 `base_rev` 和 `payload={order,action,digest,reason}`，只撤回核对无误的当前卡。开发撤回会停止依赖它的动作。|
+| `apply / plan.amend` | 冻结计划显式追加，带原计划基线及 `id,design,body,acceptance`，不能移除验收绑定。设计仍用 `amend`；修订后旧决定保留但不得使用。|
+
+**仅试验**：下游快照由隔离管理员登记到 `work_trials`，不含审批结果。`work.trial` 只按 `order,action,id` 提议既有快照，不能提供目标正文。每种动作另签；送审和合并不互为许可。`work.trial.consume` 使用卡序号 `base_rev` 及 `order,action,digest,effect`，只验证并记录已批准的试验消费，绝不是 CLI 批准、调度或远端执行。送审按 `publish_ref → create_pr` 分两次；合并、提升、回退各自一次，提升与回退不能共用同一部署意图。未有真实生产者时，不开放正式下游入口。自然到期不消除已发生的批准事实；历史回退仍需独立有效的前驱快照、新签署以及现行约束，不能恢复开发权限。
+
+<a id="reader"></a>
+
+## M5.5.4 · 只读上下文与本机录制
+
+**隔离复验**：`powershell -NoProfile -File tests\postgres\check.ps1 -M3` 运行旧审批、工作单、录制器和故障测试；追加 `-ContextIndex` 在同一临时项目中启动 M2 的离线 Lance 服务，另测实际排名与检索中撤权。两种调用串行运行。见[夹具](../../tests/support/work/context.rs)和[黑盒](../../tests/browser/context.cjs)。Chrome 只用测试认证器，设备进程只获临时 token 与端口，不需要仓库、Docker 配置、模型密钥或数据库账号。
+
+**授权**：管理员在隔离库中将 [reader.json](reader.json) 作为 `reader` 字段加入[授权样例](authority.json)的新修订。只允许 `fixture/lab`、`review`、`context-recorder-v1`、`bytes` v1，能力须与登记设备、项目仓库、设备池和验收目标平台一致。`devices` 为可领单的精确设备白名单，`turns` 限 1–8，`optional` 最多 32 个不同来源。示例依赖夹具创建的 Decision 两版同名章节、Prior 旧版设计、Notes、必需页 Guide 和两条写路径。示例 ID、摘要与权限不能当作真实项目登记。旧授权没有 reader 字段，不改变签署字节，也不会收到新任务。
+
+按原工作单流程重新提案、三审和签批。用 `clade device-add reader-a fixtures/m5-5/reader-cap.json` 注册合成设备；令牌只交该设备。设置 `CLADE_DEVICE_PORT` 指向本机 `serve`，通过隔离环境提供 `CLADE_DEVICE_TOKEN` 后，在仓库根目录运行：
+
+```powershell
+cargo run --locked --offline -p clade-runner --bin clade-agentd -- context fixtures/m5-5/reader-cap.json
+```
+
+此入口只跑一次，只向本机 `/device` 发请求，不启动模型或执行仓库内容。成功只输出 `idle` 或 `context_ready`、实例和摘要。不要将其当作 `once/watch` 的执行回执。通过 `clade query -` 输入以下一行复查实际签署范围、状态和只含引用的上下文历史：
+
+```json
+{"schema":"clade.project.v1","workspace":"library","op":"work.get","payload":{"order":"work-1"}}
+```
+
+**设备协议**：沿用无 Cookie、无 Origin、Bearer 认证和 128 KiB 请求上限。新信封 `{schema:"clade.device.v2",id,command}` 与旧接口分区。重试必须使用完全相同的设备、ID 和载荷；同 ID 异载荷冲突。除 `poll` 外每次传原 `fence={run,epoch,instance}`，`run` 为本单 ID。每次重查权限、审批、规则、来源、当前实例和时限；不把一次成功响应当作以后仍有权的凭证。
+
+| `command.op` | 行为与限制 |
+|---|---|
+| `poll` | 传精确 `capability`；返回当前签署的需求、设计、计划、必需规范、规范化验收与逐路径规则原文，以及可选引用。任一必需项放不下即 `context_overflow`，不能截断或绕过。新旧租约共用设备互斥。|
+| `context.search` | 用签署路径提名，只返回已批准的可选引用，最多 5 项。每单最多预占 8 次；事务外查询，回来再核权。过旧或不可用时明示降级，只用核准列表。命中不等于发放。|
+| `context.read` | 传 `source`、绝对字节 `offset`、`limit`（1–4096）。`section` 须命中确切 `document` 和 `sid`，只含本节标题和直属正文；`appendix` 须按 `run` 明示授权，只读同仓库、同路径、旧版已接受附录的历史定位信息，不推断新验收。仅按 `byte_range` 左闭右开顺序续取，UTF-8 安全；`truncated` 时用 `next` 或查看 `exhausted`。历史标为 `historical`，现行参考为 `informative`。工作区笔记、跨仓库、评论及未获准来源默认拒绝。|
+| `context.turn` | `previous` 首轮为 `scope_digest`，后续为本实例上轮 `consumed`；`reads` 为有序、无重复的本实例选读请求 ID。`wire` 是[组装器](../../crates/engine/src/device/context.rs)生成的 `turn/start` 请求字符串。本机录制端独立重组所有必需项与所选字节，逐字节比对，保存来源、计量、检索代次、降级和输入摘要，不留正文。设备不自报成功，不代表模型理解或已产生输出。|
+| `heartbeat` / `context.finish` | 续租不算进展。用末轮 `consumed` 结束只读尝试；`context_ready` 不授权编辑、交工、取证或外发。只可核对终态回执，不再返回正文。|
+
+**计量和恢复**：数据库时钟，签批激活起算，`budget.seconds` 与审批截止取早；30 秒租期，约 6 秒心跳，90 秒无进展停租。一个批准下跨实例共享尝试次数、读取次数（最多 128）、发放字节与累计输入额度（各最多 65536）。本地录制窗口为 65536 单位，预留系统/工具/代码 16384、输出 8192，按实际 UTF-8 帧每字节 1 单位计量，单轮至多 40960；这不是实测模型容量。选读不能挤掉必需输入。计量器不符或资料过大须拆单重签。
+
+工作区所有者可用 `apply` 的 `work.control`，`base_rev` 传当前开发卡序号，`payload={order,digest,epoch,action}`，排队未领取时 `epoch=0`，动作 `pause/resume/takeover/cancel`。停用时暂停或撤回工作单，核对 `work.get`，旧实例即使重连也不得重领正文。终止后只保留可审计引用；没有可跨设备、代次或撤权复用的正文缓存。重新提案必须重新批准，禁止回退到旧全文协议。
+
+<a id="candidate"></a>
+
+## M5.5.5 · 从批准基线到只读封存件
+
+**复验**：准备本机 `node:22-bookworm-slim`、PostgreSQL、Chrome、Node、Playwright Core 与 Rust 缓存，执行 `powershell -NoProfile -File tests\postgres\check.ps1 -M3`。可加 `-ContextIndex` 验证本机 Lance。新用例 `work::candidate::editor_seals_one_reconstructible_tree` 使用[独立试验库](../../tests/support/work/candidate.rs)、[真实客户端与故障驱动](../../tests/browser/candidate.cjs)和[合成编辑器](editor/session.cjs)，无需生产数据、个人模型凭据或远端仓库。试验构造的是 B，不是完成任务的提交；本阶段不生成 H。编辑和测试都不是特权容器，模型回复是固定的结构化样例，不能算作真实推理或独立检查。
+
+### 登记和启动
+
+1. 本版只接受受信本地小仓库，Git 对象格式 `sha256`。由管理员从 B 独立提取原始 commit 内容、完整普通文件清单，按路径排序。`work_authorities.record` 在原授权上增加 `editor={commit,files:[{path,text}],model_image}`；`reader` 仍声明设备、轮次和可选章节，但能力必须是新[编辑能力](editor-cap.json)，不能重用录制器的授权。管理员记录沿用 1 MiB 上限，`files` 最多 1024 项，使用普通 `100644`、UTF-8 无 NUL、可移植 ASCII 相对路径，排除隐藏、别名、大小写碰撞、链接和特殊模式。锁文件必须在基线且不可改。Windows 需要本机文件系统支持 `fsutil hardlink list`；无法核对则拒绝。无授权读取的文件仅在受控端参与树重建，不能发给设备进程中的模型或自测容器。
+2. `ProjectProfile.toolchain` 与管理员注册的子集一致；此适配器只接受按顺序排列的 `node-test-v1` 和 `structured-edit-v1` v1，组件标识摘要规则见[实现](../../crates/engine/src/project/candidate.rs)。`image_digest` 为离线自测镜像完整 ID 的 64 位小写十六进制部分，`model_image` 同理。两者均须由管理员从可信来源独立核定。首次登记、更换镜像、权限或基线均重新提案、三审和签批。`live` 不可启用。`work.get` 同时给出审批和实际尝试状态，不能将 `approved` 当成已封存。
+3. 用 `clade device-add reader-a fixtures/m5-5/editor-cap.json` 在独立试验库登记；只把临时设备身份交给该设备。设置 `CLADE_DEVICE_PORT`、`CLADE_DEVICE_TOKEN`、`CLADE_DEVICE_REPO`（受信本地仓库）、`CLADE_DEVICE_ROOT`（独占且不与仓库嵌套）、`CLADE_DOCKER_ENDPOINT`（本机管道或 Unix 套接字）、`CLADE_MODEL_IMAGE` 和 `CLADE_TEST_IMAGE`（上述两项不含前缀的摘要）。仅在受控宿主执行：
+
+```powershell
+cargo run --locked --offline -p clade-runner --bin clade-agentd -- once fixtures/m5-5/editor-cap.json
+```
+
+`watch` 也按同一能力走此路径。`candidate.poll` 双向匹配，设备核对 B 原始对象及全树，按签署读范围在实例目录生成快照，不检出 `.git`，不运行过滤器。只批准新增时可无可读基线文件。编辑器输入沿用受控 `turn/start` 帧，含获准的基线资料与硬约束；只有 `node /opt/clade/session.cjs` 这个固定适配入口，stdin 接收一帧、stdout 返回一个严格的 `{edits:[{path,text}],test:"node-test-v1"}` 对象。可接预先审定的离线结构化模型镜像，不能指定 shell、任意命令或网络端点。输出最多 512 KiB，不能据此宣称已支持更大的模型回复。
+
+宿主校验所有路径和字节后才写入独立快照。模型看不到宿主文件；第二个容器只读挂载快照，以固定 `node --test` 运行，临时输出不入候选。两者均 UID 1000、无网络、只读根、无能力、1 CPU、768 MiB、96 进程，单步最多 20 秒，另受原租约和总截止约束。自测退出 0 或 1 仅作设备诊断；验证不通过的结果不能解释为独立绿灯。
+
+### 分块、恢复与对账
+
+`clade.device.v2` 的 `candidate.edited` 固定当前输入和规范编辑摘要，`candidate.begin` 冻结执行引用及有序文件声明；`candidate.part` 按路径和从 0 开始的块序号传小写 hex，除尾块外原始大小 49152 字节，UTF-8 可以跨块。每个请求仍受 128 KiB 限制。最多 32 个文件、每个 ≤1 MiB、总计 ≤8 MiB，并受批准额度约束。重试使用**原 ID 与原载荷**；缺块被拒后补齐须用新 ID 封存。`candidate.seal` 按精确输入和实际字节重建 T 和 D，重取权限后同事务只采纳一次。成功即终止设备写权，不能通过旧 `submit` 或单文件摘要生成新封存件。
+
+使用 `clade.project.v1` 的 `query`，完整信封同 `work.get`。以下只列 `op` 和 `payload`：
+
+| 操作 | 内容 |
+|---|---|
+| `work.get` | `{order,serial?}` → 查看 `attempt`、`context`、`change_set.digest`、`change_set.record.body`。区分 `context_ready`、`collecting`、`sealed`、`paused` 与 `cancelled`。|
+| `candidate.verify` | `{order,reference}` → 传确切的封存摘要，重新读取保留的 B 和已存字节，校验 T/D 和封存摘要。权限仍有效时可复查换卡前的完整性，不能据此复活旧许可。`trusted_evidence` 始终为 false。|
+| `candidate.object` | `{order,reference,key}` → 按同一条目的 `before.content.key` 或 `after.content.key` 取回精确字节。额外要求原卡仍获准，不能跨卡、跨项目或从设备接口读任意块。不要把正文写入日志。|
+
+`candidate.failed` 确认失败时暂停；恢复需显式 `work.control`，新代次从 B 开始。提交结果不明先按单号核对，不以新 ID 重发；原工作区和有改动的实例目录都保留。运行中的容器带 `clade.instance`、`clade.owner=candidate-v1`，以完整 ID 关闭；进程异常中止时由容器独立计时并自动移除。若中断在创建后启动前，先核对已无使用者、完整实例 UUID 和本机容器 ID，再用 `clade-agentd discard-created <实例UUID> <完整容器ID>`；仅允许标签一致且未启动的容器，不强制删除，不触及工作树。无法确认时保留并交给操作者处理。
+
+[010.sql](../../crates/store/migrations/010.sql) 将本地对象字节与索引放在 PostgreSQL，同事务落地；已封存对象不能更新或删除。停写备份后由工作区所有者检查未决意图、租约与保留策略；对总时限已过去 24 小时、无未决发送、无封存引用的特定尝试，可由授权管理员用参数化 SQL `SELECT clade.collect_parts($1,$2,$3)`（工作区、开发授权摘要、代次）回收。此操作会删除该次未封存原始分块，日志和诊断引用保留；不得批量清理。恢复需从隔离备份核对，不重放旧写权限。无自动清理任务。
+
+## 兼容与恢复
+
+[006.sql](../../crates/store/migrations/006.sql) 在迁移事务内扩展可见性视图，按首版设计为计划继承仓库，令旧索引失效并将存储升级到 v6；此后 [007.sql](../../crates/store/migrations/007.sql) 添加契约存储并升级到 v7；[008.sql](../../crates/store/migrations/008.sql) 增加工作单、动作消费与撤回记录并升级到 v8；[009.sql](../../crates/store/migrations/009.sql) 增加只读尝试与引用日志，升级到 v9；[010.sql](../../crates/store/migrations/010.sql) 增加分块与候选存储，升级到 v10。只在确认停写、备份、旧动作已排空或可查证时执行。旧库 `simulation` 标志不变；旧客户端不能继续在线访问。索引可用原 `reindex` 按新请求 ID 重建，重建前允许显式降级到权威正文搜索。旧签署 JSON、收件、发件、回执、附录和 v1/v2 事件不重写。发布页将旧版推断与实际验证退出码分栏；`actual` 仍是旧推断，不是新版逐项观察。
+
+失败时迁移整笔回滚。升级后需回退先停写、保留新记录与审计，在隔离库恢复升级前备份，只读核对未决动作和实际指针，再决定切换。不得改小版本号、从备份盲发动作或复用旧授权。此过程不涉及真实发布或自动降级。

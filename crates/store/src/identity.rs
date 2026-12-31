@@ -1,9 +1,10 @@
 //! Browser-only human decisions. Only public WebAuthn options leave the server.
+use crate::project::work::Vote;
 use crate::{
     Context, Error, Result, Store, approvals::Decision, audit, contains_nul, decode, has_holds,
     knowledge::hash, lock_workspace, refuse,
 };
-use clade_engine::{DocumentId, EventId, workflow::Role};
+use clade_engine::{DocumentId, EventId, RunId, project::Purpose as WorkAction, workflow::Role};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use webauthn_rs::prelude::*;
@@ -25,6 +26,17 @@ pub enum Request {
     Detail {
         plan: DocumentId,
     },
+    WorkList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<RunId>,
+    },
+    WorkDetail {
+        order: RunId,
+        action: WorkAction,
+    },
+    WorkDecide {
+        request: Vote,
+    },
     Release {
         request: crate::delivery::Vote,
     },
@@ -43,6 +55,7 @@ enum Purpose {
     Registration,
     Login,
     Decision(Decision),
+    Work(Vote),
     Release(crate::delivery::Vote),
 }
 
@@ -237,6 +250,24 @@ impl Browser<'_, '_, '_> {
                 page["role"] = json!(who.role);
                 return Ok(response(page));
             }
+            Request::WorkList { after } => {
+                let who = self.member()?;
+                return Ok(response(self.ctx.work_list(&who.name, who.role, after)?));
+            }
+            Request::WorkDetail { order, action } => {
+                let who = self.member()?;
+                return Ok(response(self.ctx.work_status(
+                    &order,
+                    action,
+                    None,
+                    Some((&who.name, who.role)),
+                )?));
+            }
+            Request::WorkDecide { request } => {
+                let who = self.member()?;
+                self.ctx.work_vote(&request, &who.name, who.role, None)?;
+                (who, Purpose::Work(request))
+            }
             Request::Detail { plan } => {
                 let who = self.member()?;
                 if who.role == Role::Release {
@@ -304,10 +335,14 @@ impl Browser<'_, '_, '_> {
             .as_ref()
             .map(|s| hash(s.as_bytes()))
             .unwrap_or_else(|| self.session.clone());
+        let deadline = match &purpose {
+            Purpose::Work(v) => Some(v.expires_at),
+            _ => None,
+        };
         let id = self.ctx.request;
         self.ctx.tx.execute("INSERT INTO clade.ceremonies(workspace,ceremony,account,purpose,origin,browser,key_version,state,expires)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()+interval '120 seconds')",
-            &[&ws,&id,&who.name,&json!(purpose),&self.origin,&browser,&who.version,&state])?;
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,least(clock_timestamp()+interval '120 seconds',to_timestamp($9::bigint/1000.0)))",
+            &[&ws,&id,&who.name,&json!(purpose),&self.origin,&browser,&who.version,&state,&deadline])?;
         Ok(Response {
             body: json!({"ceremony":id,"options":public}),
             cookie,
@@ -327,6 +362,7 @@ impl Browser<'_, '_, '_> {
             Purpose::Registration => "register",
             Purpose::Login => "login",
             Purpose::Decision(_) => "review",
+            Purpose::Work(v) => v.purpose(),
             Purpose::Release(_) => "release",
         };
         self.ctx.tx.batch_execute("SAVEPOINT verify")?;
@@ -409,6 +445,18 @@ impl Browser<'_, '_, '_> {
             key
         };
         if self.ctx.tx.execute("UPDATE clade.people SET passkey=$3,counter_version=counter_version+1 WHERE workspace=$1 AND account=$2 AND NOT revoked AND counter_version=$4",&[&ws,&account,&json!(key),&version])?!=1{return Err(Error::Unauthorized);}
+        if let Purpose::Work(request) = purpose {
+            let current = self.member()?;
+            if current.handle != who.handle {
+                return Err(Error::Unauthorized);
+            }
+            return Ok(response(self.ctx.work_vote(
+                &request,
+                account,
+                current.role,
+                Some(id),
+            )?));
+        }
         if let Purpose::Release(request) = purpose {
             let current = self.member()?;
             if current.handle != who.handle {

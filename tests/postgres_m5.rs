@@ -65,7 +65,7 @@ fn trusted_delivery() {
         assert!(out.status.success());
         assert_eq!(
             serde_json::from_slice::<Value>(&out.stdout).unwrap()["result"]["storage_version"],
-            5
+            10
         );
     }
     assert_eq!(

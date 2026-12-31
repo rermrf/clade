@@ -126,6 +126,131 @@ impl Container {
         }
         Ok(instance)
     }
+    /// An approved image ID, not a repository command. No Docker socket,
+    /// credentials, network, writable checkout or model-to-test channel.
+    pub(super) async fn isolated(
+        host: &str,
+        image: &str,
+        instance: &str,
+        directory: Option<&std::path::Path>,
+        until: std::time::Instant,
+    ) -> Result<Self> {
+        if !(host.starts_with("npipe:////./pipe/") || host.starts_with("unix:///")) || !hex(image) {
+            return Err("invalid_executor");
+        }
+        let image = format!("sha256:{image}");
+        let mut command = docker(host);
+        command.args([
+            "create",
+            "--pull=never",
+            "--init",
+            "--read-only",
+            "--network=none",
+            "--rm",
+            "--no-healthcheck",
+            "--label",
+            "clade.owner=candidate-v1",
+            "--user=1000:1000",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--pids-limit=96",
+            "--cpus=1",
+            "--memory=768m",
+            "--tmpfs=/tmp:uid=1000,gid=1000,size=64m",
+            "--workdir=/work",
+            "--label",
+            &format!("clade.instance={instance}"),
+            "--entrypoint=/bin/sleep",
+        ]);
+        if let Some(dir) = directory {
+            command.args([
+                "--mount",
+                &format!("type=bind,src={},dst=/work,readonly", worktree::mount(dir)?),
+            ]);
+        }
+        // Reserve creation time and refuse to start late. Even if the host
+        // dies, the independent PID 1 timer and Docker auto-removal remain.
+        let seconds = until
+            .saturating_duration_since(std::time::Instant::now())
+            .as_secs()
+            .saturating_sub(4)
+            .min(25);
+        if seconds == 0 {
+            return Err("timeout");
+        }
+        let id = output(command.args([&image, &seconds.to_string()])).await?;
+        if !hex(&id) {
+            return Err("docker_invalid");
+        }
+        let container = Self {
+            host: host.into(),
+            id,
+        };
+        let start = async {
+            let identity = output(docker(host).args([
+                "inspect",
+                "--type",
+                "container",
+                "--format",
+                "{{.Image}} {{json .Mounts}}",
+                &container.id,
+            ]))
+            .await?;
+            let (actual, raw) = identity.split_once(' ').ok_or("unsafe_mount")?;
+            let mounts: Vec<serde_json::Value> =
+                serde_json::from_str(raw).map_err(|_| "unsafe_mount")?;
+            let mut checkout = false;
+            for m in mounts {
+                if m["Type"] == "tmpfs" && m["Destination"] == "/tmp" {
+                    continue;
+                }
+                if m["Type"] != "bind"
+                    || m["Destination"] != "/work"
+                    || m["RW"] != false
+                    || checkout
+                {
+                    return Err("unsafe_mount");
+                }
+                checkout = true;
+            }
+            if actual != image || checkout != directory.is_some() {
+                return Err("unsafe_mount");
+            }
+            let cutoff = until - Duration::from_secs(seconds);
+            tokio::time::timeout_at(
+                cutoff.into(),
+                output(docker(host).args(["start", &container.id])),
+            )
+            .await
+            .map_err(|_| "timeout")??;
+            Ok(())
+        }
+        .await;
+        if let Err(e) = start {
+            container.close().await?;
+            return Err(e);
+        }
+        Ok(container)
+    }
+    /// Manual crash recovery between create and start. Never force removal:
+    /// a concurrent start or an uncertain identity must leave the object alone.
+    pub(super) async fn discard_created(host: &str, instance: &str, id: &str) -> Result<()> {
+        if !(host.starts_with("npipe:////./pipe/") || host.starts_with("unix:///"))
+            || !hex(id)
+            || uuid::Uuid::parse_str(instance)
+                .map_err(|_| "invalid_instance")?
+                .to_string()
+                != instance
+        {
+            return Err("invalid_instance");
+        }
+        let value=output(docker(host).args(["inspect","--type","container","--format",r#"{{.Id}} {{.State.Status}} {{index .Config.Labels "clade.owner"}} {{index .Config.Labels "clade.instance"}}"#,id])).await?;
+        if value != format!("{id} created candidate-v1 {instance}") {
+            return Err("not_owned");
+        }
+        output(docker(host).args(["rm", id])).await?;
+        Ok(())
+    }
     pub fn exec(&self, args: &[&str]) -> Result<Child> {
         docker(&self.host)
             .args(["exec", "-i", &self.id])

@@ -124,6 +124,9 @@ async function main(){
       const {commit}=deliver(await candidate(key,n,false,all));
       const {receipt}=stage(key);
       const appendix=status(key).appendix;
+      assert.deepEqual(appendix.actual,{scope:all?'all_filtered':'current_page',columns:['title','status'],private_notes:false});
+      assert.equal(appendix.acceptance.suite,'csv-v1');
+      assert.ok(!('display' in appendix));
       assert.equal(appendix.commit,commit);assert.equal(appendix.artifact,receipt.installed_sha256);
       assert.deepEqual([receipt.smoke_exit,receipt.a1_exit,receipt.a2_exit],[0,0,0]);
       assert.equal((await control()).preview,appendix.artifact);
@@ -162,6 +165,9 @@ async function main(){
     assert.equal((await post(people[3],{op:'release',request})).error,'unauthorized');
     assert.equal((await post(officer,{op:'release',request:{...request,digest:'different'}})).error,'target_mismatch');
     await click(officer,'刷新');await wait(officer,'批准提升');await wait(officer,first);
+    await wait(officer,'旧版推断');
+    await wait(officer,'当前页 · 仅标题和状态，不含私人备注');
+    await wait(officer,'csv-v1 · 冒烟=0，A1=0，A2=0');
     await layout(officer,'release-desktop');await officer.setViewportSize({width:360,height:780});await layout(officer,'release-mobile');
     let unblock;
     const hold=new Promise(resolve=>{unblock=resolve;});
@@ -250,6 +256,20 @@ async function main(){
     const fresh=run(['query','-'],{op:'context',repository:'tasks',path:'src/tasks/sample.json'});
     assert.equal(fresh.as_built.length,1);assert.equal(fresh.as_built[0].actual.scope,'all_filtered');
     assert.equal(fresh.as_built[0].manifest.design.revision,2);
+    const latest=release('revised');
+    // Drop only the read projection for this card; never mutate signed evidence.
+    await officer.route('**/api',async route=>{
+      const res=await route.fetch();const json=await res.json();
+      for(const card of json.cards||[]) if(card.bundle.id===latest.intent)card.display=null;
+      await route.fulfill({response:res,json});
+    });
+    await click(officer,'刷新');await settled(officer);
+    const unverified=officer.locator('article').filter({hasText:latest.intent});
+    assert.ok((await unverified.innerText()).includes('无法核对'));
+    assert.equal(await unverified.getByRole('button').count(),0);
+    await officer.unroute('**/api');
+    await click(officer,'刷新');await wait(officer,'全部命中 · 仅标题和状态，不含私人备注');
+    await decide(officer,latest,false);
     assert.deepEqual(run(['query','-'],{op:'pending'}).items,[]);
     console.log('PASS: re-approved revision, multi-page scope with new checks, only new appendix visible');
   } finally {clearTimeout(timeout);service.kill();await browser?.close();}

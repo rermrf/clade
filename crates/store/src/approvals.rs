@@ -82,7 +82,7 @@ impl Card {
 }
 
 impl Context<'_, '_> {
-    fn simulated(&mut self) -> Result<bool> {
+    pub(crate) fn simulated(&mut self) -> Result<bool> {
         Ok(self
             .tx
             .query_one(
@@ -324,6 +324,9 @@ impl Context<'_, '_> {
         ] {
             let data = self.show(doc)?;
             result[key] = data["content"].clone();
+            if key == "design" {
+                result["design_label"] = json!(crate::legacy::design_label(&result[key])?);
+            }
             if let Some(previous) = doc
                 .revision
                 .0
@@ -336,6 +339,10 @@ impl Context<'_, '_> {
                     revision: Revision(previous),
                 })?;
                 result[format!("old_{key}")] = old["content"].clone();
+                if key == "design" {
+                    result["old_design_label"] =
+                        json!(crate::legacy::design_label(&old["content"])?);
+                }
             }
         }
         Ok(result)

@@ -10,6 +10,10 @@ use std::{
 };
 
 pub fn request(input: Value) -> Option<Value> {
+    request_until(input, None)
+}
+
+pub(crate) fn request_until(input: Value, deadline: Option<Instant>) -> Option<Value> {
     let id = env::var("CLADE_LANCE_CONTAINER").ok()?;
     if id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -26,6 +30,7 @@ pub fn request(input: Value) -> Option<Value> {
                 "{{.Endpoints.docker.Host}}",
             ],
             None,
+            deadline,
         )?)
         .ok()?,
         Err(_) => return None,
@@ -42,17 +47,22 @@ pub fn request(input: Value) -> Option<Value> {
             "-i",
             &id,
             "timeout",
-            "45",
+            if deadline.is_some() { "2" } else { "45" },
             "node",
             "-e",
             include_str!("../../../infra/lance/bridge.cjs"),
         ],
         Some(input),
+        deadline,
     )?;
     serde_json::from_slice(&reply).ok()
 }
 
-fn docker(args: &[&str], input: Option<Value>) -> Option<Vec<u8>> {
+fn docker(args: &[&str], input: Option<Value>, deadline: Option<Instant>) -> Option<Vec<u8>> {
+    let until = deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(50));
+    if Instant::now() >= until {
+        return None;
+    }
     let mut child = Command::new("docker")
         .args(args)
         .stdin(Stdio::piped())
@@ -72,13 +82,10 @@ fn docker(args: &[&str], input: Option<Value>) -> Option<Vec<u8>> {
         stdout.read_to_end(&mut result).ok()?;
         Some(result)
     });
-    let start = Instant::now();
     let success = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
-            Ok(None) if start.elapsed() < Duration::from_secs(50) => {
-                thread::sleep(Duration::from_millis(10))
-            }
+            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();

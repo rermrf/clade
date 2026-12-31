@@ -179,8 +179,16 @@ class Peer {
   }
   async stop() {
     this.send('stop');this.child.stdin.end();
-    const timer=setTimeout(()=>this.child.kill(),45000);
-    try {assert.equal(await this.closed,0,`peer ${this.name} failed`);}
+    // If an assertion interrupts a request, drain the remaining exit frame
+    // so that ChildProcess.close is not held behind an unread stdout pipe.
+    const drain=(async()=>{for await(const _ of this.messages){ /* discard late messages */ }})();
+    const timer=setTimeout(()=>{this.child.stdout.destroy();this.child.kill();},45000);
+    try {
+      const [closed,drained]=await Promise.allSettled([this.closed,drain]);
+      if(closed.status==='rejected')throw closed.reason;
+      assert.equal(closed.value,0,'peer '+this.name+' failed');
+      if(drained.status==='rejected')throw drained.reason;
+    }
     finally{clearTimeout(timer);}
   }
 }
@@ -268,7 +276,7 @@ async function handoff(url,alias) {
   }
 }
 
-module.exports={checkPair,verifyTree,verifyExecutor,peerCommand,selection};
+module.exports={Peer,checkPair,verifyTree,verifyExecutor,peerCommand,selection};
 if(require.main===module){
   handoff(process.argv[2],selection(process.argv.slice(3))).catch(error=>{
     console.error(`M4 handoff failed: ${error.code || error.name} at ${error.stack?.match(/handoff\.cjs:\d+:\d+/)?.[0]}`);

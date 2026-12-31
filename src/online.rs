@@ -1,4 +1,4 @@
-use clade_store::{Error, Store};
+use clade_store::{Error, Store, project};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::ffi::{OsStr, OsString};
@@ -12,7 +12,7 @@ fn invalid() -> Error {
     Error::Refused(json!({"error":"invalid_input"}))
 }
 
-fn input<T: DeserializeOwned + Serialize>(path: &OsStr) -> Result<T, Error> {
+fn read(path: &OsStr) -> Result<Vec<u8>, Error> {
     let read_failed = || Error::Refused(json!({"error":"read_failed"}));
     let reader: Box<dyn Read> = if path == "-" {
         Box::new(io::stdin().lock())
@@ -29,9 +29,18 @@ fn input<T: DeserializeOwned + Serialize>(path: &OsStr) -> Result<T, Error> {
     if bytes.len() as u64 > super::MAX_INPUT {
         return Err(Error::Refused(json!({"error":"input_too_large"})));
     }
-    let value: T = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let shape: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    if shape != serde_json::to_value(&value).map_err(|_| invalid())? {
+    Ok(bytes)
+}
+
+fn input<T: DeserializeOwned + Serialize>(path: &OsStr) -> Result<T, Error> {
+    let bytes = read(path)?;
+    let shape = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    parse(&bytes, &shape)
+}
+
+fn parse<T: DeserializeOwned + Serialize>(bytes: &[u8], shape: &Value) -> Result<T, Error> {
+    let value: T = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    if *shape != serde_json::to_value(&value).map_err(|_| invalid())? {
         return Err(invalid());
     }
     Ok(value)
@@ -86,14 +95,6 @@ fn execute(args: &[OsString]) -> Result<Value, Error> {
         [op, dir] if op == "import" => crate::import::run(dir, None),
         [op, dir, id, digest] if op == "import" => crate::import::run(dir, Some((id, digest))),
         [op] if op == "migrate" => Store::connect()?.migrate(),
-        [op, path] if op == "apply" => {
-            let request = input(path)?;
-            Store::connect()?.apply(request)
-        }
-        [op, path] if op == "query" => {
-            let query = input(path)?;
-            Store::connect()?.query(query)
-        }
         [op, id] if op == "work" => {
             let id = id
                 .to_str()
@@ -107,18 +108,91 @@ fn execute(args: &[OsString]) -> Result<Value, Error> {
     }
 }
 
-pub fn run(args: &[OsString]) -> ExitCode {
-    let mut result = execute(args).unwrap_or_else(Error::response);
-    let (status, write) = if result.get("error").is_some() {
-        result["schema"] = json!(SCHEMA);
-        (ExitCode::from(2), writeln!(io::stderr().lock(), "{result}"))
+fn emit(message: Value, failed: bool) -> ExitCode {
+    let write = if failed {
+        writeln!(io::stderr().lock(), "{message}")
     } else {
-        let report = json!({"schema":SCHEMA,"result":result});
-        (ExitCode::SUCCESS, writeln!(io::stdout().lock(), "{report}"))
+        writeln!(io::stdout().lock(), "{message}")
     };
     if write.is_err() {
         ExitCode::FAILURE
+    } else if failed {
+        ExitCode::from(2)
     } else {
-        status
+        ExitCode::SUCCESS
+    }
+}
+
+fn legacy(result: Result<Value, Error>) -> ExitCode {
+    let mut result = result.unwrap_or_else(Error::response);
+    if result.get("error").is_some() {
+        result["schema"] = json!(SCHEMA);
+        emit(result, true)
+    } else {
+        emit(json!({"schema":SCHEMA,"result":result}), false)
+    }
+}
+
+fn documents(path: &OsStr, write: bool) -> ExitCode {
+    let bytes = match read(path) {
+        Ok(b) => b,
+        Err(e) => return legacy(Err(e)),
+    };
+    let Ok(shape) = serde_json::from_slice::<Value>(&bytes) else {
+        return legacy(Err(invalid()));
+    };
+    // Only select a decoder with this projection. Decode the original bytes
+    // again so duplicate fields cannot disappear into a JSON map.
+    let Some(version) = shape.get("schema") else {
+        return legacy((|| {
+            if write {
+                let request = parse(&bytes, &shape)?;
+                Store::connect()?.apply(request)
+            } else {
+                let query = parse(&bytes, &shape)?;
+                Store::connect()?.query(query)
+            }
+        })());
+    };
+    let mut message = json!({"schema":project::SCHEMA});
+    if write
+        && let Some(id) = shape["request_id"]
+            .as_str()
+            .and_then(|id| clade_engine::EventId::try_from(id.to_owned()).ok())
+    {
+        message["request_id"] = json!(id);
+    }
+    let result = (|| {
+        if version != project::SCHEMA {
+            return Err(Error::Refused(json!({"error":"unsupported_version"})));
+        }
+        if write {
+            let request = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            Store::connect()?.apply_project(request)
+        } else {
+            let query = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+            Store::connect()?.query_project(query)
+        }
+    })()
+    .unwrap_or_else(Error::response);
+    if let Some(code) = result.get("error") {
+        message["error"] =
+            json!({"code":code,"ref":result.get("document"),"retry":code=="database_error"});
+        for key in ["base_rev", "head", "changed_fields"] {
+            if let Some(detail) = result.get(key) {
+                message["error"][key] = detail.clone();
+            }
+        }
+        emit(message, true)
+    } else {
+        message["result"] = result;
+        emit(message, false)
+    }
+}
+
+pub fn run(args: &[OsString]) -> ExitCode {
+    match args {
+        [op, path] if op == "apply" || op == "query" => documents(path, op == "apply"),
+        _ => legacy(execute(args)),
     }
 }

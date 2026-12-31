@@ -26,7 +26,26 @@ fn positive(n: i64) -> Result<NonZeroU64> {
         .ok_or(Error::CorruptData)
 }
 
-fn text(body: &str) -> Result<()> {
+// Compare only documented fields, never return the conflicting snapshot itself.
+pub(crate) fn changed_fields(old: &Value, new: &Value) -> Vec<&'static str> {
+    [
+        "/body",
+        "/design",
+        "/generation",
+        "/draft/body",
+        "/draft/paths",
+        crate::legacy::SCOPE_FIELD,
+        "/idea",
+        "/origin",
+        "/repository",
+        "/acceptance",
+    ]
+    .into_iter()
+    .filter(|p| old.pointer(p) != new.pointer(p))
+    .collect()
+}
+
+pub(crate) fn text(body: &str) -> Result<()> {
     if body.trim().is_empty() || body.len() > 65536 {
         return refuse("invalid_text");
     }
@@ -108,17 +127,7 @@ impl Context<'_, '_> {
                     revision: Revision(NonZeroU64::new(base).ok_or(Error::CorruptData)?),
                 })?;
                 let new = json!(h.content);
-                [
-                    "/body",
-                    "/design",
-                    "/generation",
-                    "/draft/body",
-                    "/draft/paths",
-                    "/draft/scope",
-                ]
-                .into_iter()
-                .filter(|p| old["content"].pointer(p) != new.pointer(p))
-                .collect::<Vec<_>>()
+                changed_fields(&old["content"], &new)
             } else {
                 Vec::new()
             };
@@ -385,16 +394,24 @@ impl Context<'_, '_> {
         }
         let mut rules = Vec::new();
         let rows = self.tx.query(
-            "SELECT doc,head,effective,generation,snapshot FROM clade.visible_documents
+            "SELECT doc,head,effective,generation,snapshot,EXISTS (
+                 SELECT 1 FROM clade.work_orders o JOIN clade.work_grants g USING(workspace,digest)
+                 WHERE o.workspace=$1 AND o.action='develop' AND g.effect='activate'
+                 AND o.bundle#>>'{binding,design,id}'=d.doc
+                 AND (o.bundle#>>'{binding,design,revision}')::bigint=d.effective)
+             FROM clade.visible_documents d
              JOIN clade.revisions USING(workspace,doc) WHERE workspace=$1 AND rev=effective
-             AND snapshot->>'kind'='design' AND snapshot->>'repository'=$2 ORDER BY doc",
+             AND snapshot->>'kind' IN ('design','project_design_v1') AND snapshot->>'repository'=$2 ORDER BY doc",
             &[&self.workspace.as_str(), &repository.as_str()],
         )?;
         for row in rows {
-            let Content::Design { draft, .. } = decode(row.get(4))? else {
-                return Err(Error::CorruptData);
+            let (paths, project) = match decode(row.get(4))? {
+                Content::Design { draft, .. } => (draft.paths, false),
+                // A manually set effective pointer is not a signed design.
+                Content::ProjectDesignV1 { draft, .. } => (draft.paths, !row.get::<_, bool>(5)),
+                _ => return Err(Error::CorruptData),
             };
-            if covers(&draft.paths, path) {
+            if covers(&paths, path) {
                 let effective: i64 = row.get(2);
                 rules.push(Rule {
                     document: DocumentRef {
@@ -405,7 +422,7 @@ impl Context<'_, '_> {
                         revision: Revision(positive(effective)?),
                     },
                     generation: row.get(3),
-                    suspended: row.get::<_, i64>(1) != effective,
+                    suspended: project || row.get::<_, i64>(1) != effective,
                 });
             }
         }

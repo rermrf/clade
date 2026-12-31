@@ -223,7 +223,7 @@ pub async fn execute(
         .rpc(
             3,
             "turn/start",
-            json!({"threadId":thread,"input":[{"type":"text","text":prompt}]}),
+            clade_engine::device::context::turn_params(&thread, &prompt),
         )
         .await?;
     let turn = result["turn"]["id"].as_str().ok_or("protocol")?;

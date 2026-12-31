@@ -1,25 +1,12 @@
 //! Pure gates for the single-file, protected main-branch delivery policy.
-use crate::{CommitId, EventId, RepositoryId, device::oid, fixed::Scope};
+pub use crate::legacy::{MergeContract, Preview, Receipt};
+use crate::{EventId, device::oid};
 use serde::{Deserialize, Serialize};
 
-type Gate = Result<(), &'static str>;
+pub(crate) type Gate = Result<(), &'static str>;
 
 pub fn sha256(value: &str) -> bool {
     value.len() == 64 && oid(value)
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct MergeContract {
-    pub repository: RepositoryId,
-    pub full_name: String,
-    pub repository_id: i64,
-    pub number: u64,
-    pub base: CommitId,
-    pub head: CommitId,
-    pub path: String,
-    pub file_sha256: String,
-    pub card: String,
-    pub scope: Scope,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,43 +52,6 @@ impl MergeContract {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Preview {
-    pub commit: String,
-    pub artifact: String,
-    pub suite: String,
-    pub scope: Scope,
-    pub file_sha256: String,
-    pub exit: i32,
-    pub changes: Vec<String>,
-    pub log: EventId,
-}
-
-impl Preview {
-    pub fn validate(&self, contract: &MergeContract, commit: &str) -> Gate {
-        if self.commit != commit
-            || self.scope != contract.scope
-            || self.suite != "csv-v1"
-            || self.file_sha256 != contract.file_sha256
-            || self.exit != 0
-            || !sha256(&self.artifact)
-        {
-            return Err("invalid_build");
-        }
-        // An allowlist, not a search for a few destructive verbs.
-        if self.changes.len() > 64
-            || !self
-                .changes
-                .iter()
-                .all(|v| matches!(v.as_str(), "create" | "update" | "no-op"))
-        {
-            return Err("unsafe_preview");
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -124,42 +74,10 @@ pub struct Operation {
     pub expires_ms: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Receipt {
-    pub operation: Operation,
-    pub installed_sha256: String,
-    pub applied_ms: u64,
-    pub smoke_exit: i32,
-    pub a1_exit: i32,
-    pub a2_exit: i32,
-    pub suite: String,
-    pub log: EventId,
-}
-impl Receipt {
-    pub fn validate(&self, expected: &Operation) -> Gate {
-        if &self.operation != expected
-            || self.installed_sha256 != expected.artifact
-            || self.suite != "csv-v1"
-        {
-            return Err("target_mismatch");
-        }
-        if self.applied_ms >= expected.expires_ms {
-            return Err("deployment_expired");
-        }
-        if self.smoke_exit != 0 {
-            return Err("smoke_failed");
-        }
-        if self.a1_exit != 0 || self.a2_exit != 0 {
-            return Err("acceptance_failed");
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixed::Scope;
     #[test]
     fn acceptance_needs_the_exact_operation_and_all_three_exit_codes() {
         let op = Operation {
@@ -183,6 +101,12 @@ mod tests {
             log: "log".to_string().try_into().unwrap(),
         };
         assert_eq!(r.validate(&op), Ok(()));
+        let mut unknown = r.clone();
+        unknown.suite = "other-v1".into();
+        assert_eq!(unknown.validate(&op), Err("target_mismatch"));
+        let mut failed = r.clone();
+        failed.smoke_exit = 1;
+        assert_eq!(failed.validate(&op), Err("smoke_failed"));
         assert_eq!(
             Receipt {
                 applied_ms: 100,
@@ -263,6 +187,18 @@ mod tests {
             log: "log".to_owned().try_into().unwrap(),
         };
         assert_eq!(proof.validate(&contract, &proof.commit), Ok(()));
+        let mut invalid = proof.clone();
+        invalid.suite = "other-v1".into();
+        assert_eq!(
+            invalid.validate(&contract, &proof.commit),
+            Err("invalid_build")
+        );
+        invalid = proof.clone();
+        invalid.scope = Scope::AllFiltered;
+        assert_eq!(
+            invalid.validate(&contract, &proof.commit),
+            Err("invalid_build")
+        );
         assert_eq!(proof.validate(&contract, &p.head), Err("invalid_build"));
         for change in ["delete", "replace", "grant", "unknown"] {
             proof.changes[0] = change.into();

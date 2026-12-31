@@ -1,4 +1,5 @@
 //! Device messages are requests, not trusted workflow events.
+pub mod context;
 use crate::{CommitId, EventId, RepositoryId, RunId, SourceId};
 use serde::{Deserialize, Serialize};
 

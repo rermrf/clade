@@ -1,0 +1,20 @@
+{
+  "schema": "clade.project.v1",
+  "workspace": "library",
+  "request_id": "design-1",
+  "op": "design",
+  "payload": {
+    "id": "D",
+    "idea": {
+      "id": "I",
+      "revision": 1
+    },
+    "repository": "catalog",
+    "draft": {
+      "body": "# 检索\n按书名精确匹配。",
+      "paths": [
+        "src/catalog/**"
+      ]
+    }
+  }
+}

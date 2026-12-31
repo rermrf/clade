@@ -9,10 +9,22 @@ fn setting(key: &str) -> Result<String, &'static str> {
 
 async fn run() -> Result<(), &'static str> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [op, instance, id] = args.as_slice()
+        && op == "discard-created"
+    {
+        clade_runner::discard_created(
+            &setting("CLADE_DOCKER_ENDPOINT")?,
+            instance.to_str().ok_or("invalid_instance")?,
+            id.to_str().ok_or("invalid_instance")?,
+        )
+        .await?;
+        println!("{{\"discarded\":true}}");
+        return Ok(());
+    }
     let [action, path] = args.as_slice() else {
         return Err("usage");
     };
-    if action != "once" && action != "watch" {
+    if action != "once" && action != "watch" && action != "context" {
         return Err("usage");
     }
     if std::fs::metadata(path)
@@ -31,15 +43,35 @@ async fn run() -> Result<(), &'static str> {
             .map_err(|_| "invalid_port")?,
         setting("CLADE_DEVICE_TOKEN")?,
     )?;
+    if action == "context" {
+        let result = tokio::task::spawn_blocking(move || client.context_once(&cap))
+            .await
+            .map_err(|_| "client_failed")??;
+        println!("{result}");
+        return Ok(());
+    }
     let repo = PathBuf::from(setting("CLADE_DEVICE_REPO")?);
     let root = PathBuf::from(setting("CLADE_DEVICE_ROOT")?);
     let host = setting("CLADE_DOCKER_ENDPOINT")?;
     let network = env::var("CLADE_MODEL_NETWORK").ok();
     let mut failures = 0;
     loop {
-        let attempt = client
-            .once(&cap, &repo, &root, &host, network.as_deref())
-            .await;
+        let attempt = if cap.model.as_str() == clade_engine::project::candidate::EDITOR {
+            client
+                .candidate_once(
+                    &cap,
+                    &repo,
+                    &root,
+                    &host,
+                    setting("CLADE_MODEL_IMAGE")?,
+                    setting("CLADE_TEST_IMAGE")?,
+                )
+                .await
+        } else {
+            client
+                .once(&cap, &repo, &root, &host, network.as_deref())
+                .await
+        };
         let delay = match attempt {
             Ok(result) => {
                 if result["idle"] != true || action == "once" {

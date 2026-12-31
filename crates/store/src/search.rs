@@ -73,6 +73,89 @@ fn chunks(
     out
 }
 
+/// No excerpt hydration for an execution device. The optional index can only
+/// reorder the already disclosed references. Recheck the generation after I/O.
+pub(crate) struct Nominations {
+    table: Option<String>,
+    ranks: Option<Vec<(usize, f64)>>,
+}
+impl Nominations {
+    pub(crate) fn interrupted() -> Self {
+        Self {
+            table: None,
+            ranks: None,
+        }
+    }
+    pub(crate) fn query(
+        table: Option<String>,
+        paths: &[String],
+        deadline: std::time::Instant,
+    ) -> Self {
+        let ranks = table.as_ref().and_then(|t| {
+            let terms = ranking::tokens(&paths.join(" "));
+            let text = terms.into_iter().take(32).collect::<Vec<_>>().join(" ");
+            let v =
+                lance::request_until(json!({"table":t,"text":text,"vector":null}), Some(deadline))?;
+            if v["failed"] != "" {
+                return None;
+            }
+            Some(ranking::rank(
+                serde_json::from_value(v).ok()?,
+                SearchMode::Text,
+                true,
+            ))
+        });
+        Self { table, ranks }
+    }
+}
+impl Context<'_, '_> {
+    pub(crate) fn section_index(&mut self) -> Result<Option<String>> {
+        Ok(self.tx.query_opt("SELECT active FROM clade.catalog WHERE workspace=$1 AND indexed=generation AND model=$2 AND active IS NOT NULL", &[&self.workspace.as_str(),&MODEL])?.map(|r|r.get(0)))
+    }
+    pub(crate) fn section_hits(
+        &mut self,
+        selection: Nominations,
+        allowed: &[Value],
+    ) -> Result<Value> {
+        let catalog = self.tx.query_opt(
+            "SELECT generation,active,blocks FROM clade.catalog WHERE workspace=$1",
+            &[&self.workspace.as_str()],
+        )?;
+        let generation = catalog.as_ref().map_or(0, |r| r.get::<_, i64>(0));
+        let mut hits = vec![];
+        let mut degradation = vec![];
+        if selection.table.is_none() || selection.table != self.section_index()? {
+            degradation.push("index_stale");
+        } else if let Some(ranks) = selection.ranks {
+            let blocks: Vec<Block> = decode(catalog.ok_or(Error::CorruptData)?.get(2))?;
+            for (ordinal, _) in ranks {
+                let Some(b) = blocks.get(ordinal) else {
+                    continue;
+                };
+                if let Some(item) = allowed.iter().find(|v| {
+                    v["source"]["document"]["id"] == b.doc
+                        && v["source"]["document"]["revision"] == b.rev
+                        && v["source"]["sid"] == b.sid
+                }) && !hits.contains(&item["source"])
+                {
+                    hits.push(item["source"].clone());
+                    if hits.len() == 5 {
+                        break;
+                    }
+                }
+            }
+        } else {
+            degradation.push("index_unavailable");
+        }
+        if !degradation.is_empty() {
+            hits.extend(allowed.iter().take(5).map(|r| r["source"].clone()));
+        }
+        Ok(
+            json!({"kind":"nominated","hits":hits,"generation":generation,"model":MODEL,"degradation":degradation}),
+        )
+    }
+}
+
 impl Store {
     // Phase one: read a consistent workspace snapshot. Any intervening append
     // advances the catalog, invalidating phase two even if text was restored.
