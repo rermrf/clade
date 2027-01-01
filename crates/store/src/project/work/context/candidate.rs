@@ -13,6 +13,7 @@ pub(super) struct Snapshot {
     base: Baseline,
     exec: Execution,
     bytes: Vec<File>,
+    review: Option<Value>,
 }
 pub(super) struct Prepared {
     grant: String,
@@ -21,6 +22,23 @@ pub(super) struct Prepared {
     pub(super) reference: String,
 }
 impl Snapshot {
+    pub(super) fn verify_preview(&self) -> Result<()> {
+        if let Some(identity) = &self.review {
+            let (git, patch) = publication::git::Material {
+                base: self.base.clone(),
+                edits: self.bytes.clone(),
+                record: json!({"schema":2,"body":{"baseline":self.plan.snapshot}}),
+            }
+            .preview()?;
+            if identity["git"] != git
+                || identity["patch"] != hash(patch.as_bytes())
+                || identity["page_hashes"] != agent::page_hashes(&patch)
+            {
+                return refuse("stale_diff");
+            }
+        }
+        Ok(())
+    }
     pub(super) fn build(self, b: &Value, device: &SourceId) -> Result<Prepared> {
         if let Some(suite) = &self.plan.toolchain.processors {
             let observed = self
@@ -31,7 +49,12 @@ impl Snapshot {
             if !observed.valid(suite)
                 || observed.reason != clade_engine::project::processor::Reason::Pass
                 || observed.attempt != self.fence.epoch
-                || observed.draft_or_commit != self.exec.response_sha256
+                || self
+                    .review
+                    .as_ref()
+                    .map_or(observed.draft_or_commit != self.exec.response_sha256, |r| {
+                        r["draft"] != observed.draft_or_commit
+                    })
                 || observed.input_manifest_digest
                     != clade_engine::project::processor::projected(
                         suite,
@@ -48,6 +71,7 @@ impl Snapshot {
             test: self.exec.test.clone(),
         };
         if let Some(suite) = &self.plan.toolchain.processors
+            && self.review.is_none()
             && json!(&edits).to_string().len() > suite.limits.output
         {
             return refuse("output_overflow");
@@ -77,6 +101,12 @@ impl Snapshot {
             "scope_ref":b["scope_digest"],"consumed_context_ref":self.exec.consumed,"base_tree":self.plan.base_tree,"entries":entries,
             "candidate_tree":tree,"diff_digest":diff,"execution_ref":digest("execution",&self.exec).map_err(invalid)?});
         let version = self.plan.version();
+        if let Some(identity) = self.review {
+            if identity["tree"] != json!(tree) || identity["diff"] != diff {
+                return refuse("stale_diff");
+            }
+            body["confirmation"] = identity;
+        }
         if let Some(r) = self.plan.snapshot {
             body["baseline"] = json!(r);
         }
@@ -145,6 +175,9 @@ impl Context<'_, '_> {
     }
     pub(super) fn add_part(&mut self, l: &Lease, chunk: &Chunk) -> Result<Value> {
         l.editor()?;
+        if l.agent() {
+            self.agent_permit(l)?;
+        }
         let exec = self
             .upload_manifest(l)?
             .ok_or_else(|| invalid("manifest_required"))?;
@@ -181,9 +214,16 @@ impl Context<'_, '_> {
             .2
             .into_snapshot()
             .ok_or(Error::CorruptData)?;
-        if let Some(suite) = &plan.toolchain.processors {
-            self.verify_test_history(grant, fence, suite, &base, &exec)?;
-        }
+        let review = if let Some(suite) = &plan.toolchain.processors {
+            if b["scope"]["mode"] == "local" {
+                Some(self.verify_agent_history(grant, fence, b, suite, &base, &exec)?)
+            } else {
+                self.verify_test_history(grant, fence, suite, &base, &exec)?;
+                None
+            }
+        } else {
+            None
+        };
         let rows=self.tx.query("SELECT path,part,sha256,content FROM clade.candidate_parts WHERE workspace=$1 AND digest=$2 AND epoch=$3 ORDER BY path COLLATE \"C\",part",&[&self.workspace.as_str(),&grant,&fence.epoch])?;
         let mut pieces = rows.iter();
         let mut bytes = Vec::new();
@@ -220,6 +260,7 @@ impl Context<'_, '_> {
             base,
             exec,
             bytes,
+            review,
         })
     }
     pub(super) fn draft_part(
@@ -270,6 +311,11 @@ impl Context<'_, '_> {
             || prepared.record["body"]["consumed_context_ref"] != consumed
         {
             return refuse("stale_context");
+        }
+        if let Some(identity) = prepared.record["body"].get("confirmation")
+            && identity != &self.agent_state(l)?["identity"]
+        {
+            return refuse("stale_diff");
         }
         // No more parts can fit after a complete snapshot: the manifest is
         // immutable and each declared slot has one append-only primary key.

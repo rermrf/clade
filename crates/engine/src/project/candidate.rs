@@ -440,13 +440,25 @@ pub fn difference(
     repo: &str,
 ) -> Result<(GitOid, String, Vec<Value>)> {
     let target = plan.target(&plan.apply(base, edits)?)?;
-    let entries = edits
-        .edits
+    let (diff, entries) = difference_digest(plan, &base.files, &edits.edits, repo, &target)?;
+    Ok((target, diff, entries))
+}
+
+/// The caller authenticates both full tree roots and supplies the ordered
+/// changed projection. Storage keys and execution attempts are never hashed.
+pub fn difference_digest(
+    plan: &EditPlan,
+    before: &[File],
+    after: &[File],
+    repo: &str,
+    target: &GitOid,
+) -> Result<(String, Vec<Value>)> {
+    let entries = after
         .iter()
         .map(|f| {
             let mut e =
                 json!({"path":f.path,"op":"add","mode":"100644","after":metadata(plan.format(),f)});
-            if let Some(old) = base.files.iter().find(|v| v.path == f.path) {
+            if let Some(old) = before.iter().find(|v| v.path == f.path) {
                 e["op"] = json!("modify");
                 e["before"] = metadata(plan.format(), old);
             }
@@ -458,7 +470,7 @@ pub fn difference(
         &json!({"repo_id":repo,"base":plan.base,"base_tree":plan.base_tree,"candidate_tree":target,"entries":entries}),
         plan.version(),
     )?;
-    Ok((target, diff, entries))
+    Ok((diff, entries))
 }
 
 #[cfg(test)]

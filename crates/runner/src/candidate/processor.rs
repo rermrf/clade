@@ -610,14 +610,7 @@ impl IndependentCheck<'_> {
         let instance = uuid::Uuid::new_v4().to_string();
         let tree = step(
             until,
-            checkout::Snapshot::export(
-                repo,
-                root,
-                &instance,
-                self.plan,
-                &[],
-                Some((self.head, self.tree, self.commit_sha256)),
-            ),
+            checkout::Snapshot::export(repo, root, &instance, self.plan, &[], Some(grant)),
         )
         .await?;
         if tree.manifest()? != self.manifest {

@@ -168,6 +168,14 @@ async function main() {
           args[1]=guest?'/app/editor-cap.json':'fixtures/m5-5/editor-cap.json';
           if(processed){
             args[0]='processed-once';
+            if(msg.agent){
+              assert.equal(native,'sha1');
+              assert.match(msg.agent.permit,/^[a-f0-9]{64}$/);
+              assert.match(msg.agent.key,/^[a-f0-9]{64}$/);
+              env.CLADE_MODEL_PERMIT=msg.agent.permit;
+              env.CLADE_MODEL_RECEIPT_KEY=msg.agent.key;
+              args[0]='agent-once';
+            }
             args[1]=guest?'/app/processor-cap.json':'fixtures/m5-5/processors/cap.json';
             env.CLADE_PROCESSORS_DIGEST=msg.processors;
             env.CLADE_SOURCE_REQUESTS=JSON.stringify([{index:0,offset:0,limit:7}]);
@@ -194,13 +202,14 @@ async function main() {
         const {repo:baseline,paths,rustPaths}=require('./candidate-repo.cjs');
         const listing=fs.readdirSync(root);
         const snap=path.join(root,instance);
-        let proof;
+        let proof,testContainer;
         if(editor.processed){
           const log=listing.find(f=>/^test-[a-f0-9]{64}\.log$/.test(f));
           assert.ok(log);assert.deepEqual(listing.sort(),[instance,log].sort());
           const raw=fs.readFileSync(path.join(root,log)),data=raw.toString('utf8');
           proof={log_ref:log.slice(5,-4),log_sha256:hash(raw)};
           const header=JSON.parse(data.split('\n')[0]);
+          testContainer=header.container;
           assert.equal(header.instance,instance);assert.equal(header.exit,0);
           assert.equal(header.processor.recipe,'rust_workspace');assert.ok(data.includes('suite::test_entry'));
           assert.deepEqual(fs.readdirSync(snap).sort(),['Cargo.lock','Cargo.toml','src']);
@@ -218,7 +227,7 @@ async function main() {
         assert.equal(editor.tree(),editor.initial);
         assert.equal(docker('ps','-aq','--filter','label=clade.instance='+instance),'');
         const tree=copy.tree();
-        send({kind:'candidate-tree',base:editor.base,initial:editor.initial,tree,instance,format:editor.native,proof});
+        send({kind:'candidate-tree',base:editor.base,initial:editor.initial,tree,instance,format:editor.native,proof,testContainer});
       }else if(msg.kind==='verified' && editor && !running && pendingTree && msg.instance===pendingTree) {
         pendingTree=undefined;
         send({kind:'verified',instance});

@@ -101,18 +101,20 @@ impl Context<'_, '_> {
             epoch: 1,
             instance: "0".repeat(36).try_into().map_err(invalid)?,
         };
-        let frame = assemble(&fence, reader.turns, &parts).map_err(invalid)?;
         let limits = Limits::from_scope(scope, reader.turns)?;
-        limits.check(&Usage {
-            bytes: parts.iter().map(|p| p.text.len()).sum(),
-            reads: parts.len(),
-            tokens: frame.len(),
-            turns: 1,
-            searches: 0,
-            actions: if processor.is_object() { 3 } else { 0 },
-            tests: usize::from(processor.is_object()),
-            output_reserved: processor["limits"]["output"].as_u64().unwrap_or(0) as usize,
-        })?;
+        if scope["mode"] != "local" {
+            let frame = assemble(&fence, reader.turns, &parts).map_err(invalid)?;
+            limits.check(&Usage {
+                bytes: parts.iter().map(|p| p.text.len()).sum(),
+                reads: parts.len(),
+                tokens: frame.len(),
+                turns: 1,
+                searches: 0,
+                actions: if processor.is_object() { 3 } else { 0 },
+                tests: usize::from(processor.is_object()),
+                output_reserved: processor["limits"]["output"].as_u64().unwrap_or(0) as usize,
+            })?;
+        }
         let mut optional = vec![];
         for selection in &reader.optional {
             if let Selection::Section { document, .. } = selection
@@ -146,6 +148,15 @@ impl Context<'_, '_> {
             json!(WINDOW)
         };
         scope["context_budget"]["searches"] = json!(8);
+        if scope["mode"] == "local" {
+            let mut reserve = Usage {
+                bytes: parts.iter().map(|p| p.text.len()).sum(),
+                reads: parts.len(),
+                ..Default::default()
+            };
+            agent::minimum(scope, &parts, &mut reserve)?;
+            limits.check(&reserve)?;
+        }
         if processor.is_object()
             && json!({"parts":parts,"editor":scope["editor"],"optional":scope["optional"]})
                 .to_string()

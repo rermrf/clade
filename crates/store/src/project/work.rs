@@ -112,6 +112,14 @@ impl Context<'_, '_> {
         let serial = self.next_serial(&p.order, Purpose::Develop, previous)?;
         let now = self.now()?;
         let bundle = self.development(&p, serial, now, flow)?;
+        // This check applies to new development, never to a later
+        // forensics-only signature over an already sealed candidate.
+        if bundle["scope"]["model_permit"]["expires_ms"]
+            .as_u64()
+            .is_some_and(|end| end <= now)
+        {
+            return refuse("invalid_model_permit");
+        }
         if (work_version(&bundle)? == 2) != native {
             return refuse("unsupported_version");
         }

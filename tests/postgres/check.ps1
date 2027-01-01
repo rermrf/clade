@@ -3,7 +3,7 @@
 param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$GoImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$RustImage,
-    [switch]$CladeCheckout, [switch]$Offline,
+    [switch]$AgentLoop, [switch]$AgentHandoff, [switch]$AgentStops, [switch]$LiveAdmission, [switch]$CladeCheckout, [switch]$Offline,
     [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker, [switch]$NativeHandoff,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$PeerImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$EditorImage,
@@ -16,6 +16,10 @@ if ($PeerImage -and !$PeerDocker) { throw 'PeerImage requires -PeerDocker' }
 if (($ProcessorEditorImage -or $ProcessorRustImage) -and (!$PeerDocker -or !$ProcessorEditorImage -or !$ProcessorRustImage)) {
     throw 'Both processor IDs and -M4 -Handoff -PeerDocker are required'
 }
+if($AgentStops -and (!$AgentLoop -or !$GoImage -or $LiveAdmission)){throw 'AgentStops requires only AgentLoop with GoImage'}
+if($AgentHandoff -and (!$Offline -or $AgentLoop -or $CladeCheckout -or !(($M3 -and $RustImage) -or ($PeerDocker -and $ProcessorRustImage)))){throw 'AgentHandoff needs offline Rust workspace on M3 or dedicated M4 peer'}
+if ($LiveAdmission -and !$AgentLoop){throw 'LiveAdmission requires AgentLoop'}
+if ($AgentLoop -and (!$Offline -or !$M3 -or !($CladeCheckout -or $GoImage))){throw 'AgentLoop requires -Offline -M3 with GoImage or CladeCheckout'}
 if ($GoImage -and $RustImage) { throw 'Select one processor image' }
 if ($CladeCheckout -and (!$M3 -or !$RustImage)) {throw 'CladeCheckout requires standalone -M3 -RustImage'}
 $processorImage = if ($RustImage) { $RustImage } else { $GoImage }
@@ -67,6 +71,7 @@ if ($M4) {
     $settings.CLADE_M4_HANDOFF = if ($Handoff) { 'yes' } else { '' }
 }
 if ($M3) {
+    $settings.CLADE_AGENT_LAB = if($AgentHandoff){'handoff'} elseif($AgentStops){'stops'} elseif ($LiveAdmission){'admission'} elseif($AgentLoop){'loop'} else {''}
     $settings.CLADE_G2_PROCESSORS = if ($CladeCheckout) {'clade'} elseif ($GoImage) { 'go' } elseif ($RustImage) { 'rust' } else { '' }
     $settings.CLADE_RUST_POOL_IMAGE = if ($CladeCheckout) {$RustImage.Substring(7)} else {''}
     $settings.CLADE_M4_HANDOFF = if ($NativeHandoff) { 'yes' } else { '' }
@@ -77,6 +82,7 @@ if ($M3) {
 if ($PeerDocker) {
     $processorIds = @()
     $settings.CLADE_G2_PROCESSORS=''
+    $settings.CLADE_AGENT_LAB=''
     if ($ProcessorRustImage) {
         $processorIds = @($ProcessorEditorImage,$ProcessorRustImage)
         foreach ($key in $processorIds) {
@@ -212,12 +218,15 @@ try {
         if ($LASTEXITCODE) { throw 'Runner build failed' }
         if ($PeerDocker -and $ProcessorRustImage) {
             $env:CLADE_G2_PROCESSORS='peer'
+            if ($AgentHandoff) { $env:CLADE_AGENT_LAB='handoff' }
             $env:CLADE_MODEL_IMAGE=$ProcessorEditorImage.Substring(7)
             $env:CLADE_TEST_IMAGE=$ProcessorRustImage.Substring(7)
             $out=@("docker:$peerId" | cargo test --locked --offline --target-dir target/m1-integration -p clade --test postgres_m3 -- work::processors::registered_processing --exact --ignored --nocapture --test-threads=1)
             $status=$LASTEXITCODE
             Write-Output $out
-            if ($status -or !($out -cmatch 'PASS: G2 processor handoff ') -or !($out -cmatch 'PASS independent H=') -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'G2 handoff evidence missing'}
+            if ($AgentHandoff) { $env:CLADE_AGENT_LAB='' }
+            $expected=if($AgentHandoff){'PASS: G3 agent handoff docker-peer'}else{'PASS: G2 processor handoff '}
+            if ($status -or !($out -cmatch $expected) -or !($out -cmatch 'PASS independent H=') -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'G2 handoff evidence missing'}
             $env:CLADE_G2_PROCESSORS=''
             $env:CLADE_MODEL_IMAGE=$settings.CLADE_MODEL_IMAGE
             $env:CLADE_TEST_IMAGE=$settings.CLADE_TEST_IMAGE
@@ -257,7 +266,7 @@ try {
     if ($M3) {
         $testImage=docker --host $endpoint image inspect node:22-bookworm-slim --format '{{.Id}}'
         if ($LASTEXITCODE -or $testImage -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing local Node test image' }
-        $editorPath = if ($processorImage) {'./fixtures/m5-5/processors'} else {'./fixtures/m5-5/editor'}
+        $editorPath = if ($AgentLoop -or $AgentHandoff){'./fixtures/m5-5/agent'} elseif ($processorImage) {'./fixtures/m5-5/processors'} else {'./fixtures/m5-5/editor'}
         if ($processorImage) {
             $testImage=docker --host $endpoint image inspect $processorImage --format '{{.Id}}'
             if ($LASTEXITCODE -or $testImage -cne $processorImage) { throw 'Missing exact offline processor' }
@@ -276,6 +285,11 @@ try {
             $status=$LASTEXITCODE
             Write-Output $out
             $language = if ($CladeCheckout) { 'Clade' } elseif ($RustImage) { 'Rust' } else { 'Go' }
+            if ($AgentLoop -or $AgentHandoff) {
+                $expected=if ($AgentHandoff){'PASS: G3 agent handoff local-rehearsal'}elseif($AgentStops){'PASS: G3 budget stop'}elseif($LiveAdmission){'PASS: G3 live admission, no inference'}else{"PASS: G3 sealed $language "}
+                if ($status -or !($out -cmatch $expected) -or (!$LiveAdmission -and !$AgentStops -and !($out -cmatch 'PASS independent H=')) -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'Agent evidence missing'}
+                return
+            }
             if ($status -or !($out -cmatch "PASS: G2 isolated $language ") -or !($out -cmatch 'PASS independent H=') -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'Processor evidence missing'}
             return
         }

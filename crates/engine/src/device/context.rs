@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 // The local recorder counts each UTF-8 wire byte as one unit, including
 // escaping, instructions and framing. This is NOT a live model tokenizer.
+pub mod agent;
 pub const WINDOW: usize = 65536 - 16384 - 8192;
 pub const MAX_PIECE: usize = 4096;
 
@@ -92,6 +93,19 @@ impl Reader {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    #[serde(rename = "agent.poll")]
+    AgentPoll {
+        capability: Capability,
+        processors: String,
+        model_image: String,
+        test_image: String,
+        permit: String,
+    },
+    #[serde(rename = "agent.step")]
+    Agent {
+        fence: Fence,
+        step: Box<agent::Step>,
+    },
     #[serde(rename = "processor.poll")]
     ProcessorPoll {
         capability: Capability,
@@ -181,8 +195,12 @@ pub enum Operation {
 impl Operation {
     pub fn fence(&self) -> Option<&Fence> {
         match self {
-            Self::Poll { .. } | Self::CandidatePoll { .. } | Self::ProcessorPoll { .. } => None,
-            Self::TestRequest { fence, .. }
+            Self::AgentPoll { .. }
+            | Self::Poll { .. }
+            | Self::CandidatePoll { .. }
+            | Self::ProcessorPoll { .. } => None,
+            Self::Agent { fence, .. }
+            | Self::TestRequest { fence, .. }
             | Self::TestRunning { fence, .. }
             | Self::Observed { fence, .. }
             | Self::Heartbeat { fence }

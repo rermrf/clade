@@ -4,7 +4,8 @@ const http=require('node:http'),fs=require('node:fs'),path=require('node:path');
 const {createHash,createHmac,randomBytes}=require('node:crypto');
 const {execFileSync}=require('node:child_process');
 const assert=require('node:assert/strict'),encode=require('./proof-encoding.cjs');
-const root=process.cwd(),common={repository_id:701,installation:702};
+const root=process.cwd(),local=process.argv.includes('--local');
+const target=r=>local?{binding:r.binding}:{repository_id:701,installation:702};
 const keys=Object.fromEntries(['READ','REVIEW','VERIFY','REVIEW_PROOF','VERIFY_PROOF'].map(k=>[k,randomBytes(32).toString('hex')]));
 const sha=data=>createHash('sha256').update(data).digest('hex');
 const bytes=(k,v)=>'clade/'+k+'/v'+(k==='evidence'?2:1)+'\n'+encode(v);
@@ -17,9 +18,9 @@ function receipt(r){
     body.session=intent;body.principal=r.service.principal;
     assert.match(r.head.value,/^[a-f0-9]{40}$/);
     assert.match(r.reference,/^[a-f0-9]{64}$/);
-    assert.equal(r.paths.length,2);
+    assert.ok([2,3].includes(r.paths.length));
     body.observations=r.paths.map(p=>{
-      assert.match(p,/^(src\/catalog\/(search|test)\.(rs|go)|src\/main\.rs|tests\/cli\.rs)$/);
+      assert.match(p,/^(src\/catalog\/(search|test)\.(rs|go)|src\/(main|banner)\.rs|tests\/cli\.rs)$/);
       const data=execFileSync('git',['--no-replace-objects','cat-file','blob',r.head.value+':'+p],
         {cwd:path.join(root,r.reference),timeout:5000,windowsHide:true});
       assert.ok(data.length>0 && !data.includes(0));
@@ -45,11 +46,11 @@ function receipt(r){
     if(fault==='self')body.observation.processor=r.processors.test;
   }
   const mac=createHmac('sha256',keys[r.action.toUpperCase()+'_PROOF']).update(bytes('proof',body)).digest('hex');
-  return {...common,intent,action:r.action,request_digest,applied_ms:Date.now(),result:{body,mac}};
+  return {...target(r),intent,action:r.action,request_digest,applied_ms:Date.now(),result:{body,mac}};
 }
 const server=http.createServer(async(req,res)=>{
   try{
-    const prefix='/v1/installations/702/repositories/701';
+    const prefix=local?'/v1/local/fixture':'/v1/installations/702/repositories/701';
     assert.ok(req.url.startsWith(prefix+'/'));
     req.url=req.url.slice(prefix.length);
     const reply=(code,v)=>res.writeHead(code,{'Content-Type':'application/json'}).end(JSON.stringify(v));
@@ -61,7 +62,7 @@ const server=http.createServer(async(req,res)=>{
       assert.equal(action,r.action);assert.equal(requests.has(r.intent),false);
       requests.set(r.intent,r);
       if(action==='verify')fs.writeFileSync('dispatch.json',data,{flag:'wx'});
-      reply(201,{...common,intent:r.intent});
+      reply(201,{...target(r),intent:r.intent});
     }else{
       assert.ok(req.method==='GET' && req.headers.authorization==='Bearer '+keys.READ);
       assert.match(req.url,/^\/receipts\/[a-f0-9]{64}$/);
@@ -72,7 +73,7 @@ const server=http.createServer(async(req,res)=>{
     console.error('checker failed',e.stack?.match(/processor-checker\.cjs:\d+/)?.[0]);res.writeHead(400).end();
   }
 });
-server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({port:server.address().port,keys})));
+server.listen(0,'127.0.0.1',()=>console.log(JSON.stringify({port:server.address().port,keys,meter:randomBytes(32).toString("hex")})));
 process.stdin.resume();
 process.stdin.once('end',()=>server.close());
-setTimeout(()=>process.exit(2),360000).unref();
+setTimeout(()=>process.exit(2),540000).unref();

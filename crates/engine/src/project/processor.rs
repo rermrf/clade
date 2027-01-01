@@ -513,6 +513,10 @@ pub struct CheckGrant {
     pub tree: GitOid,
     pub commit_sha256: String,
     pub manifest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub assertions: std::collections::BTreeMap<String, String>,
     pub issued_ms: u64,
     pub deadline_ms: u64,
 }
@@ -523,6 +527,8 @@ impl CheckGrant {
             || !sha256(&self.grant)
             || !sha256(&self.invocation)
             || !sha256(&self.manifest)
+            || self.diff.as_ref().is_some_and(|v| !sha256(v))
+            || (!self.assertions.is_empty() && self.diff.is_none())
             || !sha256(&self.commit_sha256)
             || !sha256(&self.plan_digest)
             || self.issued_ms >= self.deadline_ms

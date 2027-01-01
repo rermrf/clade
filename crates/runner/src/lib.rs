@@ -21,6 +21,7 @@ pub async fn discard_created(host: &str, instance: &str, id: &str) -> Result<()>
 #[derive(Clone)]
 pub struct Client {
     pub(crate) native: bool,
+    pub(crate) agent: bool,
     port: u16,
     token: String,
 }
@@ -34,9 +35,14 @@ impl Client {
             port,
             token,
             native: false,
+            agent: false,
         })
     }
 
+    pub fn agent_snapshot(mut self) -> Self {
+        self.agent = true;
+        self.native_snapshot()
+    }
     pub fn native_snapshot(mut self) -> Self {
         self.native = true;
         self

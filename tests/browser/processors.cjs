@@ -5,11 +5,11 @@ const {spawnSync}=require('node:child_process');
 const {run,fixture,wait,layout}=require('./review.cjs');
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const sorted=o=>JSON.stringify(o,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
-module.exports=async({url,sign,get,apply,project,open,chair})=>{
+module.exports=async({url,sign,get,apply,project,open,chair,checkpoint})=>{
   const capFile='fixtures/m5-5/processors/cap.json',capability=fixture('m5-5/processors/cap');
   const token=run(['device-add','reader-a',capFile]).token;
   const peer=process.argv.includes('--docker-peer');
-  const second=peer?run(['device-add','reader-b',capFile]).token:undefined;
+  const second=(peer||process.env.CLADE_AGENT_LAB==='handoff')?run(['device-add','reader-b',capFile]).token:undefined;
   const port=new URL(url).port;
   async function send(command,id=randomUUID()){
     const res=await fetch('http://127.0.0.1:'+port+'/device',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({schema:'clade.device.v3',id,command}),signal:AbortSignal.timeout(12000)});
@@ -23,6 +23,9 @@ module.exports=async({url,sign,get,apply,project,open,chair})=>{
   const legacy={op:'candidate.poll',capability,model_image,test_image:poll.test_image};
   assert.equal((await send(legacy)).idle,true);
   assert.equal(await send({...poll,args:['anything']}),'invalid_input');
+  if(scope.mode==='local'){
+    return require('./agent.cjs')({url,token,second,capFile,capability,port,card,scope,poll,send,chair,get,project,apply,open,checkpoint});
+  }
   if(peer){
     assert.equal(process.env.CLADE_PG_DATABASE,'work_processors');
     assert.equal(toolchain.processors.test.recipe,'rust_workspace');

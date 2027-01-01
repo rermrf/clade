@@ -285,7 +285,7 @@ fn native_proofs_and_recovery() {
 }
 
 // Both the source and restore destination are private to this invocation of check.ps1.
-fn restore(lab: &Lab, expected: &Value) {
+fn restored_copy(lab: &Lab) -> Lab {
     let data = std::env::var("CLADE_M1_TEST_DATA").unwrap();
     let name = data.strip_prefix("/var/lib/postgresql/data/").unwrap();
     assert!(
@@ -319,12 +319,45 @@ fn restore(lab: &Lab, expected: &Value) {
         "work_restored",
         "/tmp/snapshot.dump",
     ]);
-    let mut replica = Lab {
+    Lab {
         name: "work_restored",
         db: database("work_restored"),
         registry: Value::Null,
         proposal: Value::Null,
+    }
+}
+
+pub(super) fn agent_backup(lab: &mut Lab) {
+    let verify = || Some(json!({"op":"verify_all"}));
+    let source = lab.invoke(OWNER, verify(), None);
+    assert_eq!(source["sealed"], 1);
+    let sealed = |db: &mut Lab| {
+        assert_eq!(db.count("publication_bindings"), 0);
+        assert_eq!(db.count("publication_intents"), 0);
+        assert_eq!(db.count("publication_receipts"), 0);
+        assert!(
+            db.db
+                .query_opt(
+                    "SELECT 1 FROM clade.work_attempts WHERE status='leased' LIMIT 1",
+                    &[]
+                )
+                .unwrap()
+                .is_none()
+        );
+        db.db
+            .query_one("SELECT reference FROM clade.change_sets", &[])
+            .unwrap()
+            .get::<_, String>(0)
     };
+    let reference = sealed(lab);
+    let mut copy = restored_copy(lab);
+    assert_eq!(sealed(&mut copy), reference);
+    assert_eq!(copy.invoke(OWNER, verify(), None), source);
+    println!("PASS: G3 restored sealed archive before device removal {reference}");
+}
+
+fn restore(lab: &Lab, expected: &Value) {
+    let mut replica = restored_copy(lab);
     let verify = || Some(json!({"op":"verify_all"}));
     lifecycle(
         &replica,

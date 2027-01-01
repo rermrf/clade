@@ -46,7 +46,7 @@ impl Context<'_, '_> {
         let mut expires = decode::<u64>(b["expires_at"].clone())?
             .min(start + action.max_ms())
             .min(decode(checked["valid_until_ms"].clone())?);
-        let config = &s.binding;
+        let config = s.binding.hosted()?;
         // Pin the decision to the already observed first leg when replacing
         // a card. Never turn an unconfirmed marker into a fresh send.
         let pr_only = if action == Purpose::SubmitPr && serial > 1 {
@@ -58,7 +58,13 @@ impl Context<'_, '_> {
             b["risk"] = json!("将已核验候选交给登记的隔离托管端，不授权合并。");
             b["cost"] = json!("创建专用分支与 PR 各至多一次");
             b["pull_request"] = s.pr_body()?;
-            json!({"action":action,"candidate":candidate,"branch":s.branch(),"target":"main","body_digest":sum("pr_body",&s.pr_body()?)?,"disclosure":s.binding_hash()?})
+            let disclosure = if s.dev["scope"]["mode"] == "local" {
+                b["disclosure"] = json!({"binding":s.binding_hash()?,"source":config.source_ref,"head":h["head"],"commit_sha256":hash(text(&h["commit"])?.as_bytes()),"files":s.file_facts()?});
+                json!(sum("disclosure", &b["disclosure"])?)
+            } else {
+                json!(s.binding_hash()?)
+            };
+            json!({"action":action,"candidate":candidate,"branch":s.branch(),"target":"main","body_digest":sum("pr_body",&s.pr_body()?)?,"disclosure":disclosure})
         } else {
             let parent = self.work_card(order, Purpose::SubmitPr, None)?;
             require(

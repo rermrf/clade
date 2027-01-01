@@ -24,7 +24,8 @@ async fn run() -> Result<(), &'static str> {
     let [action, path] = args.as_slice() else {
         return Err("usage");
     };
-    if action != "processed-once"
+    if action != "agent-once"
+        && action != "processed-once"
         && action != "native-once"
         && action != "once"
         && action != "watch"
@@ -56,10 +57,12 @@ async fn run() -> Result<(), &'static str> {
         return Ok(());
     }
     let registered = cap.model.as_str() == clade_engine::project::processor::MODEL;
-    if registered != (action == "processed-once") {
+    if registered != (action == "processed-once" || action == "agent-once") {
         return Err("invalid_editor");
     }
-    let client = if registered {
+    let client = if action == "agent-once" {
+        client.agent_snapshot()
+    } else if registered {
         client.native_snapshot()
     } else if action == "native-once" {
         if cap.model.as_str() != clade_engine::project::candidate::EDITOR {

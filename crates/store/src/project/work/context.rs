@@ -1,5 +1,6 @@
 //! Work-order leases serve signed context. An explicitly bound editor may
 //! also upload bytes, never an approval or an independent test verdict.
+mod agent;
 mod candidate;
 mod lease;
 mod sources;
@@ -102,6 +103,7 @@ impl Store {
         let internal = Uuid::new_v4().to_string();
         let mut nominations = None;
         let mut prepared = None;
+        let mut preview = None;
         // At most one bounded lookup. Re-enter through the very same auth,
         // deduplication and lease gates after releasing the lock for Lance.
         loop {
@@ -145,6 +147,9 @@ impl Store {
                 && nominations.is_none()
             {
                 let l = ctx.live_reader(&device, &cap, fence)?;
+                if l.agent() {
+                    return refuse("invalid_transition");
+                }
                 if ctx.edit_record(&l)?.is_some() {
                     return refuse("already_collecting");
                 }
@@ -171,8 +176,27 @@ impl Store {
                 nominations = Some(Nominations::query(table, &paths, deadline));
                 continue;
             }
-            if matches!(request.command, Operation::ProcessorPoll { .. }) {
+            if let Operation::Agent { fence, step } = &request.command
+                && let clade_engine::device::context::agent::Step::Request {
+                    files, previous, ..
+                } = step.as_ref()
+                && preview.is_none()
+                && let Ok(l) = ctx.live_reader(&device, &cap, fence)
+                && l.agent()
+                && let Some(material) = ctx.agent_preview(&l, files, previous)?
+            {
+                tx.commit()?;
+                preview = Some(material.preview());
+                continue;
+            }
+            if matches!(
+                request.command,
+                Operation::ProcessorPoll { .. } | Operation::AgentPoll { .. }
+            ) {
                 ctx.settle_tests()?;
+                if let Operation::AgentPoll { permit, .. } = &request.command {
+                    ctx.reconcile_agent(permit)?;
+                }
             }
             ctx.tx.batch_execute("SAVEPOINT reading")?;
             let outcome = if let Operation::Seal { fence, consumed } = &request.command
@@ -184,20 +208,17 @@ impl Store {
                 {
                     Ok((l, snapshot)) => {
                         tx.commit()?;
-                        prepared = Some(snapshot.build(&l.bundle, &device));
+                        prepared = Some(
+                            snapshot
+                                .verify_preview()
+                                .and_then(|_| snapshot.build(&l.bundle, &device)),
+                        );
                         continue;
                     }
                     Err(e) => Err(e),
                 }
             } else {
-                ctx.process_reader(
-                    &device,
-                    &cap,
-                    native,
-                    &request.command,
-                    nominations,
-                    prepared,
-                )
+                ctx.process_reader(&device, &cap, &request, nominations, prepared, preview)
             };
             let (mut summary, parts) = match outcome {
                 Ok(reply) => reply,
@@ -259,6 +280,9 @@ impl Context<'_, '_> {
         if summary["development"] != l.hash {
             return refuse("stale_attempt");
         }
+        if l.agent() && !matches!(summary["kind"].as_str(), Some("sealed" | "failed")) {
+            self.agent_permit(&l)?;
+        }
         if l.scope()["processors_digest"].is_string()
             && matches!(summary["kind"].as_str(), Some("leased" | "issued"))
             && summary["reference"]["source"]["kind"] != "draft"
@@ -294,13 +318,16 @@ impl Context<'_, '_> {
         &mut self,
         device: &SourceId,
         cap: &Capability,
-        native: bool,
-        op: &Operation,
+        request: &Request,
         nominations: Option<Nominations>,
         prepared: Option<Result<candidate::Prepared>>,
+        preview: Option<Result<(String, String)>>,
     ) -> Result<(Value, Vec<Part>)> {
+        let native = matches!(request.schema, clade_engine::device::context::Schema::V3);
+        let op = &request.command;
         let (mut l, mut usage, mut parts) = match op {
             Operation::Poll { capability }
+            | Operation::AgentPoll { capability, .. }
             | Operation::CandidatePoll { capability, .. }
             | Operation::ProcessorPoll { capability, .. } => {
                 if cap != capability {
@@ -319,6 +346,15 @@ impl Context<'_, '_> {
         };
         usage.searches=self.tx.query_one("SELECT count(*) FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND reserved",&[&self.workspace.as_str(),&l.hash])?.get::<_,i64>(0) as usize;
         let limits = Limits::from_scope(l.scope(), l.reader.turns)?;
+        if l.agent() {
+            if matches!(
+                op,
+                Operation::Turn { .. } | Operation::Search { .. } | Operation::Finish { .. }
+            ) {
+                return refuse("invalid_transition");
+            }
+            self.gate_agent(&l, op)?;
+        }
         let processor = &l.scope()["context_budget"]["processor"];
         if processor.is_object()
             && matches!(
@@ -342,6 +378,7 @@ impl Context<'_, '_> {
                     source: Selection::Draft { .. },
                     ..
                 } => 0,
+                Operation::Edited { .. } if l.agent() => 0,
                 Operation::Edited { .. } => 1,
                 Operation::Turn { .. } => 2,
                 _ => 3,
@@ -365,7 +402,11 @@ impl Context<'_, '_> {
             return refuse("already_collecting");
         }
         let mut event = match op {
-            Operation::Poll { .. }
+            Operation::Agent { step, .. } => {
+                self.agent_step(&l, step, &mut usage, &mut parts, preview)?
+            }
+            Operation::AgentPoll { .. }
+            | Operation::Poll { .. }
             | Operation::CandidatePoll { .. }
             | Operation::ProcessorPoll { .. } => {
                 json!({"kind":"leased","capability":cap,"scope_digest":l.bundle["scope_digest"],"origin":l.bundle["origin"],
@@ -452,12 +493,17 @@ impl Context<'_, '_> {
         };
         if matches!(
             op,
-            Operation::Poll { .. }
+            Operation::AgentPoll { .. }
+                | Operation::Poll { .. }
                 | Operation::CandidatePoll { .. }
                 | Operation::ProcessorPoll { .. }
         ) && l.scope()["editor"].is_object()
         {
             event["editor"] = l.scope()["editor"].clone();
+            if l.agent() {
+                event["model_permit"] = l.scope()["model_permit"].clone();
+                event["model_policy_ref"] = l.scope()["model_policy_ref"].clone();
+            }
             if processor.is_object() {
                 event["compile_manifest_digest"] = l.scope()["compile_manifest_digest"].clone();
             }

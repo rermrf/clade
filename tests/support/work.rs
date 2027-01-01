@@ -570,8 +570,27 @@ impl Lab {
         self.drive_browser(peer, None);
     }
     fn drive_browser(&mut self, peer: Option<&str>, source: Option<&std::path::Path>) {
+        self.drive_agent(peer, source, None)
+    }
+    fn drive_agent(
+        &mut self,
+        peer: Option<&str>,
+        source: Option<&std::path::Path>,
+        permit: Option<(&std::path::Path, &str)>,
+    ) {
         use std::io::{BufRead, BufReader};
         let mut node = self.command("node");
+        if let Some((path, key)) = permit {
+            node.env("CLADE_MODEL_PERMITS", path)
+                .env("CLADE_MODEL_RECEIPT_KEY", key)
+                .env_remove("CLADE_LIVE_MODEL_IMAGE");
+            if self.registry["origin"] == "live" {
+                node.env(
+                    "CLADE_LIVE_MODEL_IMAGE",
+                    std::env::var("CLADE_MODEL_IMAGE").unwrap(),
+                );
+            }
+        }
         if let Some(dir) = source {
             node.env("CLADE_G2_REPO", dir);
         }
@@ -600,7 +619,9 @@ impl Lab {
             peer
         };
         if let Some(mode) = selected {
-            if mode == "local" && matches!(self.name, "work_native" | "work_wide") {
+            if mode == "local"
+                && matches!(self.name, "work_native" | "work_wide" | "work_processors")
+            {
                 node.arg("--local");
             } else {
                 let id = mode.strip_prefix("docker:").expect("explicit Docker peer");
@@ -622,6 +643,12 @@ impl Lab {
                 println!("{line}");
                 continue;
             };
+            if key == "agent-backup" {
+                assert!(self.name == "work_processors" && permit.is_some());
+                native::agent_backup(self);
+                writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
+                continue;
+            }
             if let Some(fault) = key.strip_prefix("archive ") {
                 native::archive_fault(self, fault);
                 writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();

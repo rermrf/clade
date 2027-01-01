@@ -17,7 +17,7 @@ impl Context<'_, '_> {
               AND (a.status='withdrawn' OR d.revoked OR a.deadline<=$2 OR a.expires<=$2 OR a.progress<=$3)
               AND NOT EXISTS (SELECT FROM clade.context_requests c WHERE
                   (c.workspace,c.digest,c.epoch)=(a.workspace,a.digest,a.epoch)
-                  AND c.result->>'kind' IN ('test_interrupted','test_observed'))",
+                  AND (c.result->>'invocation'=r.result->>'invocation' OR c.result#>>'{observation,invocation}'=r.result->>'invocation') AND c.result->>'kind' IN ('test_interrupted','test_observed'))",
             &[&self.workspace.as_str(),&now,&(now-crate::devices::STALL)])?;
         for row in rows {
             self.interrupt_test(row.get(0), row.get(1), row.get(2))?;
@@ -95,7 +95,7 @@ impl Context<'_, '_> {
     // replacement. No acknowledgement from the previous holder is required.
     pub(super) fn interrupt_test(&mut self, grant: &str, epoch: i64, reason: &str) -> Result<()> {
         let ws = self.workspace.as_str();
-        let reserved=self.tx.query_opt("SELECT device,result FROM clade.context_requests r WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'='test_reserved' AND NOT EXISTS (SELECT FROM clade.context_requests c WHERE (c.workspace,c.digest,c.epoch)=(r.workspace,r.digest,r.epoch) AND c.result->>'kind' IN ('test_interrupted','test_observed'))",&[&ws,&grant,&epoch])?;
+        let reserved=self.tx.query_opt("SELECT device,result FROM clade.context_requests r WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'='test_reserved' AND NOT EXISTS (SELECT FROM clade.context_requests c WHERE (c.workspace,c.digest,c.epoch)=(r.workspace,r.digest,r.epoch) AND (c.result->>'invocation'=r.result->>'invocation' OR c.result#>>'{observation,invocation}'=r.result->>'invocation') AND c.result->>'kind' IN ('test_interrupted','test_observed'))",&[&ws,&grant,&epoch])?;
         if let Some(row) = reserved {
             let reservation: Value = row.get(1);
             let id = format!(
@@ -110,7 +110,7 @@ impl Context<'_, '_> {
         Ok(())
     }
     fn test_event(&mut self, l: &Lease, kind: &str) -> Result<Option<Value>> {
-        Ok(self.tx.query_opt("SELECT result FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'=$4",&[&self.workspace.as_str(),&l.hash,&l.fence.epoch,&kind])?.map(|r|r.get(0)))
+        Ok(self.tx.query_opt("SELECT result FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'=$4 ORDER BY seq DESC LIMIT 1",&[&self.workspace.as_str(),&l.hash,&l.fence.epoch,&kind])?.map(|r|r.get(0)))
     }
     pub(super) fn test_transition(&mut self, l: &Lease, op: &Operation) -> Result<Value> {
         let plan = l.editor()?;
@@ -128,19 +128,43 @@ impl Context<'_, '_> {
                 files,
                 ..
             } => {
-                let edited = self
-                    .edit_record(l)?
-                    .ok_or_else(|| invalid("edits_required"))?;
-                if reserved.is_some()
+                let edited = if l.agent() {
+                    let state = self.agent_state(l)?;
+                    if state["phase"] != "test"
+                        || state["files"] != json!(files)
+                        || state["draft"] != *draft_ref
+                    {
+                        return refuse("test_denied");
+                    }
+                    json!({"response_sha256":draft_ref,"consumed":self.latest_turn(l)?.0})
+                } else {
+                    self.edit_record(l)?
+                        .ok_or_else(|| invalid("edits_required"))?
+                };
+                if reserved
+                    .as_ref()
+                    .is_some_and(|v| !l.agent() || v["draft_ref"] == *draft_ref)
                     || *check_id != suite.test.id
                     || edited["response_sha256"] != *draft_ref
                 {
                     return refuse("test_denied");
                 }
                 plan.validate(files).map_err(invalid)?;
+                if l.agent() {
+                    let assertions = l.scope()["local_services"]["assertions"]
+                        .as_object()
+                        .ok_or(Error::CorruptData)?;
+                    if assertions.iter().any(|(path, expected)| {
+                        !files
+                            .iter()
+                            .any(|f| f.path == *path && *expected == f.sha256)
+                    }) {
+                        return refuse("assertion_mismatch");
+                    }
+                }
                 let raw = files.iter().map(|f| f.bytes).sum::<usize>();
                 let minimal=json!({"test":check_id,"edits":files.iter().map(|f|json!({"path":f.path,"text":""})).collect::<Vec<_>>()}).to_string().len();
-                if raw + minimal > suite.limits.output {
+                if !l.agent() && raw + minimal > suite.limits.output {
                     return refuse("output_overflow");
                 }
                 let b = &l.bundle;
@@ -165,7 +189,9 @@ impl Context<'_, '_> {
             }
             Operation::TestRunning { invocation, .. } => {
                 let reserved = reserved.ok_or_else(|| invalid("test_denied"))?;
-                if running.is_some() || reserved["invocation"] != *invocation {
+                if running.is_some_and(|v| !l.agent() || v["invocation"] == *invocation)
+                    || reserved["invocation"] != *invocation
+                {
                     return refuse("test_denied");
                 }
                 Ok(json!({"kind":"test_running","started":self.now()?,"invocation":invocation}))
@@ -174,7 +200,10 @@ impl Context<'_, '_> {
                 let reserved = reserved.ok_or_else(|| invalid("test_denied"))?;
                 let running = running.ok_or_else(|| invalid("test_denied"))?;
                 let end = self.now()?;
-                if self.test_event(l, "test_observed")?.is_some()
+                if self
+                    .test_event(l, "test_observed")?
+                    .is_some_and(|v| !l.agent() || v["observation"]["invocation"] == o.invocation)
+                    || reserved["invocation"] != o.invocation
                     || !o.valid(suite)
                     || reserved["manifest"] != o.input_manifest_digest
                     || reserved["draft_ref"] != o.draft_or_commit
@@ -207,7 +236,8 @@ impl Context<'_, '_> {
                     .ok_or_else(|| invalid("test_denied"))?;
                 if reserved["files"] != json!(exec.files)
                     || result["observation"] != json!(o)
-                    || exec.response_sha256 != o.draft_or_commit
+                    || (!l.agent() && exec.response_sha256 != o.draft_or_commit)
+                    || (l.agent() && self.agent_state(l)?["draft"] != o.draft_or_commit)
                 {
                     return refuse("invalid_observation");
                 }

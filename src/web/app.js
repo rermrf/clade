@@ -334,6 +334,13 @@ async function openWork(key) {
       const e=b.scope.editor;
       if(e.toolchain.processors){
         const p=e.toolchain.processors;
+        if(b.scope.mode==='local'){
+          const m=b.scope.model_permit;
+          if (b.disclosure) root.append(el('h3','本次申请披露的提交与文件'),el('pre',JSON.stringify(b.disclosure,null,2)));
+          root.append(el('h3',b.action==='develop'?(m.admission_only?'本地多轮开发 · 禁止外发 · 仅能力预检':'本地多轮开发 · 禁止外发'):'原开发许可 · 仅本地'),el('p',m.provider+' / '+m.model+' · '+b.origin+' · '+m.data_class+' · '+reader.turns+' 轮 · '+p.limits.tests+' 次自测 · 费用上限 0'));
+          const detail=el('pre',JSON.stringify({permit:b.scope.model_policy_ref,policy:m,services:b.scope.local_services,budget:b.scope.context_budget},null,2));
+          detail.tabIndex=0;root.append(detail);
+        }
         root.append(el('h3','受控处理器 · '+p.test.id),el('p','只允许声明的执行入口。编译器读取权限不会授予模型。'));
         for(const [title,paths] of [['模型可读',b.scope.ranges.read],['编译输入',b.scope.ranges.compile]]){
           const pre=el('pre',paths.join('\n'));pre.tabIndex=0;

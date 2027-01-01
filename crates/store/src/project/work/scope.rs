@@ -49,6 +49,10 @@ pub(super) struct Authority {
     compile: Option<Vec<String>>,
     #[serde(skip)]
     material: Option<Baseline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_permit: Option<ModelPermit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_services: Option<publication::route::Services>,
     origin: Origin,
     author: EventId,
     database_role: String,
@@ -70,6 +74,30 @@ pub(super) struct Authority {
     tokens: u32,
     reads: u32,
     ttl_seconds: u32,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelPermit {
+    workspace: EventId,
+    repo_id: RepositoryId,
+    order: RunId,
+    origin: Origin,
+    model_image: String,
+    processors: String,
+    model: EventId,
+    provider: EventId,
+    data_class: String,
+    adapter: String,
+    destination: String,
+    region: String,
+    retention: String,
+    meter: String,
+    outbound: bool,
+    fee_micros: u64,
+    expires_ms: u64,
+    receipt_key: String,
+    max_calls: u8,
+    admission_only: bool,
 }
 impl Authority {
     pub(super) fn principal(&self, account: &str, role: Role, action: Purpose) -> Option<&EventId> {
@@ -205,13 +233,32 @@ impl Authority {
         {
             return refuse("invalid_editor");
         }
+        if self.local_services.is_some() != self.model_permit.is_some() {
+            return refuse("invalid_local_services");
+        }
+        if let Some(local) = &self.local_services {
+            local.validate()?;
+            if self.baseline.is_none() || self.reader.is_none() {
+                return refuse("invalid_reader");
+            }
+        }
         if let Some(reader) = &self.reader {
             reader.validate(&self.tokenizer).map_err(invalid)?;
-            if self.origin == Origin::Live
+            if (self.origin == Origin::Live && self.model_permit.is_none())
                 || reader.capability.pool.as_str() != self.pool.as_str()
                 || self.reads > 128
-                || self.context_bytes > 65536
-                || self.tokens > 65536
+                || self.context_bytes
+                    > if self.model_permit.is_some() {
+                        u32::from(reader.turns) * 65536
+                    } else {
+                        65536
+                    }
+                || self.tokens
+                    > if self.model_permit.is_some() {
+                        u32::from(reader.turns) * 65536
+                    } else {
+                        65536
+                    }
             {
                 return refuse("invalid_reader");
             }
@@ -479,6 +526,49 @@ impl Context<'_, '_> {
                     }
                 }
                 scope["editor"] = json!(plan);
+            }
+            if let Some(permit) = &a.model_permit {
+                let service = a.local_services.as_ref().ok_or(Error::CorruptData)?;
+                if service
+                    .assertions
+                    .keys()
+                    .any(|path| !p.paths.contains(path))
+                    || permit.workspace.as_str() != self.workspace.as_str()
+                    || json!(permit.repo_id) != json!(repo)
+                    || permit.order != p.order
+                    || permit.origin != reg.origin
+                    || permit.outbound
+                    || permit.fee_micros != 0
+                    || permit.model_image != scope["editor"]["model_image"]
+                    || permit.processors != scope["processors_digest"]
+                    || json!(permit.data_class) != scope["data_policy"]["class"]
+                    || permit.meter != "bytes/v1"
+                    || permit.adapter != clade_engine::device::context::agent::PROTOCOL
+                    || permit.region != "local"
+                    || permit.destination != "isolated-stdio"
+                    || permit.retention != "none"
+                    || permit.max_calls != reader.turns
+                    || !clade_engine::delivery::sha256(&permit.receipt_key)
+                    || permit.expires_ms == 0
+                    || permit.expires_ms > clade_engine::project::SAFE_INTEGER
+                    || (permit.origin == Origin::Live) == (permit.provider.as_str() == "synthetic")
+                    || (permit.origin == Origin::Live && permit.model.as_str() == "scripted")
+                    || [
+                        &service.read_key,
+                        &service.review_key,
+                        &service.verify_key,
+                        &service.review_proof,
+                        &service.verify_proof,
+                    ]
+                    .contains(&&permit.receipt_key)
+                {
+                    return refuse("invalid_model_permit");
+                }
+                scope["mode"] = json!("local");
+                scope["model_permit"] = json!(permit);
+                scope["model_policy_ref"] =
+                    json!(digest_version("model_permit", permit, 2).map_err(invalid)?);
+                scope["local_services"] = json!(service);
             }
             self.sign_reader(&mut scope, reader, &p.order, &p.paths)?;
         }

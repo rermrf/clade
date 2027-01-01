@@ -1,0 +1,79 @@
+#!/usr/local/bin/node
+// Scripted protocol peer only. It has no access to B, the compiler or its logs.
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const {createHash,randomUUID}=require('node:crypto');
+const hash=data=>createHash('sha256').update(data).digest('hex');
+const input=fs.readFileSync(0,'utf8');
+const p=JSON.parse(input);
+assert.equal(p.protocol,'clade.agent.v1');
+assert.deepEqual(fs.readdirSync('/work'),[]);
+assert.equal(process.getuid(),1000);
+assert.equal(process.env.CLADE_MODEL_RECEIPT_KEY,undefined);
+const send=v=>process.stdout.write(JSON.stringify(v));
+if(p.method==='initialize'){
+  send({thread:randomUUID(),probe:{protocol:p.protocol,origin:p.admission_only?'live':'fixture',admission_only:p.admission_only,tools:[],filesystem:false,network:false,retention:'none',meter:'bytes/v1',one_call:true}});
+  return;
+}
+assert.equal(p.origin,'fixture');
+assert.equal(p.method,'turn/start');
+assert.ok(!input.includes('PRIVATE-COMPILE')&&!input.includes('MODEL-UNREQUESTED'));
+assert.ok(!Object.keys(p.diagnostic).some(k=>!['reason','invocation','truncated'].includes(k)));
+const rust=p.test==='rust-cli-pool-test-v2';
+const peer=p.test==='rust-workspace-test-v2';
+const main=peer?'src/catalog/search.rs':rust?'src/main.rs':'src/catalog/search.go';
+const extra=peer?'src/catalog/test.rs':rust?'src/banner.rs':'src/catalog/test.go';
+const tests='tests/cli.rs';
+const files=new Map(p.files.map(f=>[f.path,f.text]));
+function act(result){send({thread:p.thread,turn:randomUUID(),call_id:p.call_id,draft:p.draft,result});}
+function apply(edits){
+ const changes=Object.entries(edits).sort(([a],[b])=>a<b?-1:1).map(([path,text])=>({path,before:files.has(path)?hash(files.get(path)):null,text}));
+ act({action:'apply',changes,test:p.test});
+}
+function helper(value){return rust?'pub fn flag() -> &\'static str { '+value+' }\n':'package catalog\nfunc answer() int {return '+value+'}\n';}
+if(p.round===1){
+  assert.ok(!p.inputs.some(x=>x.reference.source?.kind==='code'));
+  const ranges=[];
+  for(const [index,item] of p.available.entries()){
+    if(item.source.kind!=='section'&&![main,tests].includes(item.source.path))continue;
+    for(let offset=item.byte_range[0];offset<item.byte_range[1];offset+=4096)ranges.push({index,offset,limit:4096});
+  }
+  act({action:'read',ranges});
+}else if(!p.files.length){
+  assert.ok(p.inputs.some(x=>x.reference.source?.kind==='section'&&x.text.includes('before editing')));
+  for(const {reference:r,text} of p.inputs){
+    if(r.source?.kind==='code')files.set(r.source.path,(files.get(r.source.path)||'')+text);
+  }
+  if(peer){
+    assert.ok(files.get(main).includes('function-to-change'));
+    apply({[main]:'pub fn find() -> i32 { crate::test::answer() }\n',[extra]:'pub fn answer() -> i32 { 42 }\n'});
+  }else if(rust){
+    assert.ok(files.get(main).includes('if args.is_empty() {'));
+    assert.ok(files.get(tests).includes('fn success('));
+    apply({[main]:files.get(main).replace('mod import;', 'mod banner;\nmod import;').replace('if args.is_empty() {','if args.is_empty() || (args.len() == 1 && args[0] == banner::flag()) {'),
+      [tests]:files.get(tests)+'\n#[test]\nfn explicit_banner_matches_default() { assert_eq!(success(&["--banner"]), success(&[])); }\n',
+      [extra]:helper('false')});
+  }else{
+    assert.ok(files.get(main).includes('function-to-change'));
+    apply({[main]:'package catalog\nfunc Find() int {return answer()}\n',[extra]:helper('false')});
+  }
+}else if(p.diagnostic.reason==='compile_failed'){
+  assert.ok(files.get(extra).includes('false'));
+  apply({[extra]:helper(rust?'"--wrong"':'41')});
+}else if(p.diagnostic.reason==='test_failed'){
+  assert.ok(files.get(extra).includes(rust?'--wrong':'41'));
+  if(!rust&&!p.inputs.some(x=>x.reference.source?.path===main)){
+    act({action:'read',ranges:[{index:p.available.findIndex(x=>x.source.path===main),offset:0,limit:4096}]});
+  }else{
+    if(!rust)assert.ok(p.inputs.find(x=>x.reference.source?.path===main).text.includes('function-to-change'));
+    apply({[extra]:helper(rust?'"--banner"':'42')});
+  }
+}else{
+  assert.equal(p.diagnostic.reason,'pass');
+  if(!p.patch)act({action:'diff',page:0});
+  else{
+    assert.equal(hash(p.patch),p.review.page_sha256);
+    assert.equal(p.review.identity.draft,p.draft);
+    if(p.review.page+1<p.review.identity.pages)act({action:'diff',page:p.review.page+1});
+    else act({action:'confirm',review:p.review.review});
+  }
+}

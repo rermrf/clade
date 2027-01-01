@@ -5,6 +5,22 @@ use clade_engine::project::{
     processor::{Budget, ProcessorRef, Range, Recipe, Role, Suite},
 };
 use std::path::Path;
+fn agent_mode() -> bool {
+    matches!(
+        std::env::var("CLADE_AGENT_LAB").as_deref(),
+        Ok("loop" | "admission" | "handoff" | "stops")
+    )
+}
+fn stops() -> bool {
+    std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("stops")
+}
+fn handoff() -> bool {
+    std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("handoff")
+}
+fn live() -> bool {
+    std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("admission")
+}
+const AUDIT: &str = "62ca0ce74730c6448dd3e7a398d3846b964cd7e2";
 const REAL: &str = "cc824f5ea5e5ce45c6f0eb452f2e2fae09114da0";
 const RUST_PATHS: [&str; 2] = ["src/catalog/search.rs", "src/catalog/test.rs"];
 pub(super) struct Config {
@@ -19,7 +35,14 @@ impl Config {
         let test = &self.suite.test;
         let verifier = self.suite.verify.component();
         let rule = json!({"check":test.component(),"inputs":["code"],"expected":{"kind":"exit","value":0},"matcher_ref":"equal_v1","result_schema_ref":"exit_v1","verifier_policy_ref":"protected","log_policy":"retained","timeout_ms":self.suite.test_ms()});
-        let stages = json!(["candidate", "pr"]);
+        let stages = if agent_mode() && !handoff() {
+            json!(["candidate"])
+        } else {
+            json!(["candidate", "pr"])
+        };
+        if live() {
+            r["origin"] = json!("live")
+        }
         let handlers=stages.as_array().unwrap().iter().map(|stage|json!({"stage":stage,"id":verifier.id,"version":2,"digest":verifier.digest,"parameter_schema":"fixed_v2","params":[]})).collect::<Vec<_>>();
         r["body"]["verifier_digest"] = json!(verifier.digest);
         r["body"]["checks"] = json!([{"stages":stages,"rule":rule}]);
@@ -29,7 +52,7 @@ impl Config {
         cap["handlers"] = json!(handlers);
         cap["environments"] = json!([]);
         cap["read_rules"] = json!(self.read);
-        cap["write_rules"]=json!(self.writes.iter().map(|p|json!({"path":p,"ops":[if p=="src/doctor.rs" || p==PATHS[1] || p==RUST_PATHS[1] {"add"}else{"modify"}]})).collect::<Vec<_>>());
+        cap["write_rules"]=json!(self.writes.iter().map(|p|json!({"path":p,"ops":[if p=="src/banner.rs" || p=="src/doctor.rs" || p==PATHS[1] || p==RUST_PATHS[1] {"add"}else{"modify"}]})).collect::<Vec<_>>());
         cap["budgets"] = json!({"attempts":2,"seconds":120,"files":8,"bytes":262144});
         if matches!(
             self.suite.test.recipe,
@@ -37,8 +60,13 @@ impl Config {
         ) {
             cap["targets"][0]["output_kind"] = json!("rust");
         }
+        if handoff() {
+            cap["budgets"]["seconds"] = json!(180);
+        }
         if test.recipe.pooled() {
-            cap["budgets"]["seconds"] = json!(360);
+            // Three cold drafts plus clean H and protocol overhead. The signed
+            // single-call limits stay unchanged, including the 90 s Rust limit.
+            cap["budgets"]["seconds"] = json!(if agent_mode() { 540 } else { 360 });
         }
         let spec = &mut v["acceptance"]["body"];
         let mut item = rule;
@@ -188,17 +216,68 @@ fn exercise(name: &'static str) {
     let is_sample = name != "work_sources" && !pooled;
     let rust = matches!(mode.as_str(), "rust" | "peer");
     let tmp = tempfile::tempdir().unwrap();
-    let dir = if is_sample {
+    let dir = if pooled && agent_mode() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let target = tmp.path();
+        git(
+            target,
+            &["init", "--quiet", "--object-format=sha1", "--template="],
+        );
+        git(
+            target,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "fetch",
+                "--no-tags",
+                "--quiet",
+                "--no-write-fetch-head",
+                source.to_str().unwrap(),
+                &format!("{AUDIT}:refs/heads/audit"),
+            ],
+        );
+        assert_eq!(
+            git(target, &["rev-parse", &format!("{AUDIT}^{{tree}}")]),
+            b"275456bdc9e6f093e337d7d1a5a84bb60b763f71\n"
+        );
+        let listing = String::from_utf8(git(target, &["ls-tree", "-r", "-l", AUDIT])).unwrap();
+        let paths = listing
+            .lines()
+            .map(|l| l.split_once('\t').unwrap().1)
+            .collect::<Vec<_>>();
+        assert_eq!(paths.len(), 201);
+        assert_eq!(paths.iter().filter(|p| p.starts_with('.')).count(), 12);
+        assert_eq!(
+            listing
+                .lines()
+                .map(|l| l
+                    .split_ascii_whitespace()
+                    .nth(3)
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap())
+                .sum::<usize>(),
+            1970811
+        );
+        println!("G3 isolated B={AUDIT} sha1 paths=201 bytes=1970811 dot=12");
+        target
+    } else if is_sample {
         tmp.path()
     } else {
         Path::new(env!("CARGO_MANIFEST_DIR"))
     };
     let (b, recipe, writes, mut compile, required_code, locks) = if pooled {
-        let files = String::from_utf8(git(dir, &["ls-tree", "-r", "--name-only", REAL])).unwrap();
+        let revision = if agent_mode() { AUDIT } else { REAL };
+        let files =
+            String::from_utf8(git(dir, &["ls-tree", "-r", "--name-only", revision])).unwrap();
         (
-            REAL.into(),
+            revision.into(),
             Recipe::RustCliPool,
-            strings(&["src/main.rs", "tests/cli.rs"]),
+            if agent_mode() {
+                strings(&["src/banner.rs", "src/main.rs", "tests/cli.rs"])
+            } else {
+                strings(&["src/main.rs", "tests/cli.rs"])
+            },
             files
                 .lines()
                 .filter(|p| {
@@ -287,6 +366,9 @@ fn exercise(name: &'static str) {
             vec!["Cargo.lock", "Cargo.toml"],
         )
     };
+    if pooled && agent_mode() {
+        compile.push("src/banner.rs".into());
+    }
     compile.sort();
     let locks=json!(locks.into_iter().map(|path|json!({"path":path,"sha256":hash(&git(dir,&["cat-file","blob",&format!("{b}:{path}")]))})).collect::<Vec<_>>());
     let model = std::env::var("CLADE_MODEL_IMAGE").unwrap();
@@ -302,8 +384,8 @@ fn exercise(name: &'static str) {
         limits: Budget {
             window: if pooled { 65536 } else { 32768 },
             output: if pooled { 24576 } else { 16384 },
-            total_output: 65536,
-            tests: 2,
+            total_output: if agent_mode() { 196608 } else { 65536 },
+            tests: if agent_mode() && !stops() { 4 } else { 2 },
             actions: 64,
             fee_micros: 0,
             step_ms: 18000,
@@ -335,6 +417,55 @@ fn exercise(name: &'static str) {
     a["verify"]["handler"] = json!(config.suite.verify.component());
     a["reader"]["capability"] = parse(include_str!("../../../fixtures/m5-5/processors/cap.json"));
     a["reads"] = json!(if is_sample { 16 } else { 12 });
+    let permit_dir = tempfile::tempdir().unwrap();
+    let services = agent_mode().then(|| checker(true));
+    let mut secret = String::new();
+    if let Some((_, _, settings, binding)) = &services {
+        if pooled {
+            assert_eq!(
+                r["baseline"]["base_tree"]["value"],
+                "275456bdc9e6f093e337d7d1a5a84bb60b763f71"
+            );
+            assert_eq!(r["baseline"]["file_count"], 201);
+            assert_eq!(r["baseline"]["byte_count"], 1970811);
+        }
+        secret = settings["meter"].as_str().unwrap().into();
+        a["origin"] = lab.registry["origin"].clone();
+        a["reader"]["turns"] = json!(8);
+        a["reads"] = json!(48);
+        a["tokens"] = json!(524288);
+        a["context_bytes"] = json!(262144);
+        lab.invoke(&["apply","-"],Some(json!({"request_id":"agent-note","command":{"op":"page","class":"note","id":"AgentNote","repository":"catalog","body":"# Protocol\nRead the current implementation before editing.\n"}})),None);
+        a["reader"]["optional"] =
+            json!([{"kind":"section","document":{"id":"AgentNote","revision":1},"sid":"s1"}]);
+        let expires = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+            + 3600000;
+        let permit = json!({"workspace":"library","repo_id":"local-books","order":"work-1","origin":a["origin"],"model_image":a["model_image"],
+         "model":if live(){"admission-only"}else{"scripted"},"provider":if live(){"local-preflight"}else{"synthetic"},
+         "processors":config.suite.fingerprint().unwrap(),"data_class":lab.registry["body"]["allowed"]["data_class"],
+         "destination":"isolated-stdio","region":"local","retention":"none","meter":"bytes/v1","outbound":false,
+         "fee_micros":0,"admission_only":live(),"expires_ms":expires,"receipt_key":hash(secret.as_bytes()),"max_calls":8,"adapter":"clade.agent.v1"});
+        a["model_permit"] = permit;
+        a["local_services"]["assertions"] = json!({});
+        if pooled {
+            let mut original = git(dir, &["cat-file", "blob", &format!("{AUDIT}:tests/cli.rs")]);
+            original.extend_from_slice(b"\n#[test]\nfn explicit_banner_matches_default() { assert_eq!(success(&[\"--banner\"]), success(&[])); }\n");
+            a["local_services"]["assertions"]["tests/cli.rs"] = json!(hash(&original));
+        }
+        for k in [
+            "checker_port",
+            "review_key",
+            "read_key",
+            "verify_key",
+            "review_proof",
+            "verify_proof",
+        ] {
+            a["local_services"][k] = binding[k].clone();
+        }
+    }
     cmd["authority"] = json!(a.to_string());
     lab.invoke(&["baseline", "-"], Some(cmd), None);
     lab.proposal["base"] = base;
@@ -343,18 +474,44 @@ fn exercise(name: &'static str) {
     missing["paths"].as_array_mut().unwrap().pop();
     lab.invoke(&["apply","-"],Some(json!({"schema":"clade.project.v2","workspace":"library","request_id":"missing-write","base_rev":0,"op":"work.propose","payload":missing})),Some("incomplete_scope"));
     lab.invoke(&["apply","-"],Some(json!({"schema":"clade.project.v2","workspace":"library","request_id":"processed","base_rev":0,"op":"work.propose","payload":lab.proposal})),None);
+    if agent_mode() {
+        let row=lab.db.query_one("SELECT digest,bundle FROM clade.work_orders WHERE work_order='work-1' AND action='develop'",&[]).unwrap();
+        let bundle: Value = row.get(1);
+        let policy = bundle["scope"]["model_policy_ref"].as_str().unwrap();
+        let approved = json!({"permit":bundle["scope"]["model_permit"],"scope_digest":bundle["scope_digest"],"development":row.get::<_,&str>(0)});
+        std::fs::write(
+            permit_dir.path().join(format!("{policy}.json")),
+            approved.to_string(),
+        )
+        .unwrap();
+    }
     let mut selection = String::new();
     let peer = if mode == "peer" {
         assert_eq!(name, "work_processors");
         std::io::stdin().read_line(&mut selection).unwrap();
         assert!(selection.starts_with("docker:"));
         Some(selection.trim())
+    } else if handoff() {
+        Some("local")
     } else {
         None
     };
-    lab.drive_browser(peer, Some(dir));
+    if agent_mode() {
+        lab.drive_agent(peer, Some(dir), Some((permit_dir.path(), &secret)));
+    } else {
+        lab.drive_browser(peer, Some(dir));
+    }
+    if live() || stops() {
+        assert_eq!(lab.count("change_sets"), 0);
+        assert_eq!(lab.count("publication_intents"), 0);
+        assert_eq!(lab.count("publication_bindings"), 0);
+        let (_, mut child, _, _) = services.unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        return;
+    }
     if name == "work_processors" {
-        independent(&mut lab);
+        independent(&mut lab, services.unwrap_or_else(|| checker(false)));
     }
     assert_eq!(
         lab.count("change_sets"),
@@ -365,10 +522,12 @@ fn exercise(name: &'static str) {
 #[test]
 #[ignore = "disposable PostgreSQL, local history & Chrome: check.ps1 -M3"]
 fn registered_processing() {
-    if matches!(
-        std::env::var("CLADE_G2_PROCESSORS").as_deref(),
-        Ok("clade" | "peer")
-    ) {
+    if agent_mode()
+        || matches!(
+            std::env::var("CLADE_G2_PROCESSORS").as_deref(),
+            Ok("clade" | "peer")
+        )
+    {
         exercise("work_processors");
         return;
     }
@@ -383,15 +542,13 @@ fn registered_processing() {
     }
 }
 
-fn independent(lab: &mut Lab) {
-    use clade_engine::project::{
-        AcceptanceSpec, GitOid, ProjectProfile, Record, Registry, candidate::EditPlan,
-        processor::Reason,
-    };
+type Checker = (tempfile::TempDir, std::process::Child, Value, Value);
+fn checker(local: bool) -> Checker {
     use std::io::{BufRead, BufReader};
     let cache = tempfile::tempdir().unwrap();
     let mut checker = clean_command("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/processor-checker.cjs"))
+        .args(if local { vec!["--local"] } else { vec![] })
         .current_dir(cache.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -403,7 +560,7 @@ fn independent(lab: &mut Lab) {
         .unwrap();
     let config = parse(&ready);
     let keys = &config["keys"];
-    let key = keys["VERIFY"].as_str().unwrap();
+
     let mut binding = json!({"repository_id":701,"installation":702,"owner":"lab","repository":"catalog","author_id":703,"reviewer_id":705,"check_app":704,"protection":hash(b"policy"),"preview":"isolated-preview","build_policy":hash(b"build"),"gateway":"loopback","local_port":1,"checker_port":2});
     for key in [
         "read_key",
@@ -426,13 +583,24 @@ fn independent(lab: &mut Lab) {
         };
         binding[field] = json!(hash(secret.as_str().unwrap().as_bytes()));
     }
-    lab.db
-        .execute(
-            "INSERT INTO clade.publication_bindings VALUES('library','local-books',701,$1)",
-            &[&binding.to_string()],
-        )
-        .unwrap();
-    let r=lab.db.query_one("SELECT s.reference,w.bundle#>'{scope,editor}',c.result#>>'{observation,input_manifest_digest}' FROM clade.work_orders w JOIN clade.change_sets s USING(workspace,digest) JOIN clade.context_requests c USING(workspace,digest,epoch) WHERE c.result->>'kind'='test_observed'",&[]).unwrap();
+    (cache, checker, config, binding)
+}
+fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) {
+    use clade_engine::project::{
+        AcceptanceSpec, GitOid, ProjectProfile, Record, Registry, candidate::EditPlan,
+        processor::Reason,
+    };
+    let keys = &config["keys"];
+    let key = keys["VERIFY"].as_str().unwrap();
+    if !agent_mode() {
+        lab.db
+            .execute(
+                "INSERT INTO clade.publication_bindings VALUES('library','local-books',701,$1)",
+                &[&binding.to_string()],
+            )
+            .unwrap();
+    }
+    let r=lab.db.query_one("SELECT s.reference,w.bundle#>'{scope,editor}',c.result#>>'{observation,input_manifest_digest}' FROM clade.work_orders w JOIN clade.change_sets s USING(workspace,digest) JOIN clade.context_requests c USING(workspace,digest,epoch) WHERE c.result->>'kind'='test_observed' AND c.result#>>'{observation,reason}'='pass' ORDER BY c.seq DESC LIMIT 1",&[]).unwrap();
     let reference: &str = r.get(0);
     let plan: EditPlan = serde_json::from_value(r.get(1)).unwrap();
     let controller = || {
@@ -459,6 +627,54 @@ fn independent(lab: &mut Lab) {
     let head: GitOid = serde_json::from_value(commit["head"].clone()).unwrap();
     let tree: GitOid = serde_json::from_value(commit["tree"].clone()).unwrap();
     let repo = cache.path().join(reference);
+    if agent_mode() {
+        let h = head.value.as_str();
+        let base = commit["parent"]["value"].as_str().unwrap();
+        assert_eq!(
+            git(&repo, &["rev-parse", &format!("{h}^")]),
+            format!("{base}\n").as_bytes()
+        );
+        assert_eq!(
+            git(&repo, &["rev-parse", &format!("{h}^{{tree}}")]),
+            format!("{}\n", tree.value.as_str()).as_bytes()
+        );
+        assert_eq!(
+            git(&repo, &["cat-file", "commit", h]),
+            commit["commit"].as_str().unwrap().as_bytes()
+        );
+        let paths = git(
+            &repo,
+            &["diff-tree", "-r", "--name-only", "--no-commit-id", base, h],
+        );
+        assert_eq!(
+            String::from_utf8(paths)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            commit["paths"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect::<Vec<_>>()
+        );
+        if base == AUDIT {
+            let list = |rev| String::from_utf8(git(&repo, &["ls-tree", "-r", rev])).unwrap();
+            let before = list(base);
+            let after = list(h);
+            let dot = |text: &str| {
+                text.lines()
+                    .filter(|s| s.contains("\t."))
+                    .map(String::from)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(dot(&before).len(), 12);
+            assert_eq!(dot(&before), dot(&after));
+            assert_eq!(after.lines().count(), 202);
+            assert!(after.contains("\t.gitignore") && after.contains("\t.agents/"));
+            println!("PASS: H parent, T, changed paths, 202 entries and 12 dot paths");
+        }
+    }
     let registry: Record<Registry> = serde_json::from_value(lab.registry.clone()).unwrap();
     let profile: Record<ProjectProfile> = serde_json::from_value(
         lab.query("profile.get", json!({"reference":lab.proposal["profile"]}))["record"].clone(),
@@ -523,6 +739,39 @@ fn independent(lab: &mut Lab) {
             .block_on(verifier.verify(&repo, scratch.path(), &endpoint, key.as_bytes(), || false)),
         Err("invalid_grant")
     );
+    if agent_mode() {
+        assert_eq!(json!(ticket.diff), commit["diff"]);
+        if plan.base.value.as_str() != AUDIT {
+            for error in ["diff_mismatch", "assertion_mismatch"] {
+                let mut bad: clade_engine::project::processor::CheckGrant =
+                    serde_json::from_value(json!(ticket)).unwrap();
+                if error == "diff_mismatch" {
+                    bad.diff = Some("0".repeat(64));
+                } else {
+                    bad.assertions
+                        .insert(plan.writes[0].path.clone(), "0".repeat(64));
+                }
+                let bad_mac = bad.tag(key.as_bytes()).unwrap();
+                let rejected = clade_runner::IndependentCheck {
+                    authorization: &bad,
+                    mac: &bad_mac,
+                    ..verifier
+                };
+                assert_eq!(
+                    runtime.block_on(rejected.verify(
+                        &repo,
+                        scratch.path(),
+                        &endpoint,
+                        key.as_bytes(),
+                        || true
+                    )),
+                    Err(error)
+                );
+            }
+        } else {
+            assert!(ticket.assertions.contains_key("tests/cli.rs"))
+        }
+    }
     let result =
         runtime.block_on(verifier.verify(&repo, scratch.path(), &endpoint, key.as_bytes(), active));
     for entry in std::fs::read_dir(scratch.path()).unwrap() {
@@ -621,6 +870,75 @@ fn independent(lab: &mut Lab) {
         accepted["record"]["body"]["results"][0]["log_sha256"],
         result.log_sha256
     );
+    if agent_mode() {
+        assert_eq!(publish("materialize", None), commit);
+        assert_eq!(lab.count("publication_bindings"), 0);
+        assert_eq!(lab.count("publication_intents"), 3);
+        assert_eq!(lab.count("publication_receipts"), 3);
+        assert_eq!(lab.count("proposals"), 0);
+        assert_eq!(lab.count("merge_permits"), 0);
+        assert_eq!(
+            lab.db
+                .query_one(
+                    "SELECT count(*) FROM clade.work_attempts WHERE status='leased'",
+                    &[]
+                )
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+        let status=lab.invoke(&["query","-"],Some(json!({"schema":"clade.project.v2","workspace":"library","op":"publication.get","payload":{"order":"work-1","reference":reference}})),None);
+        lab.invoke(&["apply","-"],Some(json!({"schema":"clade.project.v2","workspace":"library","request_id":"deny-publish","op":"publish.request","base_rev":0,"payload":{"order":"work-1","reference":reference}})),Some("publication_disabled"));
+        assert_eq!(status["mode"], "local");
+        assert_eq!(status["outbound"], false);
+        println!("PASS: G3 Local independent receipts, zero hosted bindings and writes");
+        if plan.base.value.as_str() != AUDIT {
+            let mut mapped = binding.clone();
+            mapped["source_ref"] = if handoff() {
+                json!(plan.snapshot.as_ref().unwrap().source_ref)
+            } else {
+                json!("different-source")
+            };
+            let mut database = database(lab.name);
+            database
+                .execute(
+                    "INSERT INTO clade.publication_bindings VALUES('library','local-books',701,$1)",
+                    &[&mapped.to_string()],
+                )
+                .unwrap();
+            let mut sender = lab.command(CLI);
+            for (role, secret) in keys.as_object().unwrap() {
+                sender.env(
+                    format!("CLADE_PUBLICATION_{role}"),
+                    secret.as_str().unwrap(),
+                );
+            }
+            lab.invoke_command(sender,&["apply","-"],Some(json!({"schema":"clade.project.v2","workspace":"library","request_id":"mapped","op":"publish.request","base_rev":0,"payload":{"order":"work-1","reference":reference}})),if handoff(){None}else{Some("source_mismatch")});
+            if handoff() {
+                let card: Value = database
+                    .query_one(
+                        "SELECT bundle FROM clade.work_orders WHERE action='submit_pr'",
+                        &[],
+                    )
+                    .unwrap()
+                    .get(0);
+                assert_eq!(card["disclosure"]["head"], commit["head"]);
+                assert_eq!(card["disclosure"]["files"].as_array().unwrap().len(), 2);
+                assert_eq!(card["development_digest"], ticket.grant);
+                assert!(card["target"]["disclosure"].is_string());
+            }
+            let same = lab.invoke(&["query","-"],Some(json!({"schema":"clade.project.v2","workspace":"library","op":"publication.get","payload":{"order":"work-1","reference":reference}})),None);
+            assert_eq!(same, status);
+            assert_eq!(
+                database
+                    .query_one("SELECT count(*) FROM clade.publication_intents", &[])
+                    .unwrap()
+                    .get::<_, i64>(0),
+                3
+            );
+            println!("PASS: G3 mapping guard, original H, no outbound actions");
+        }
+    }
     drop(checker.stdin.take());
     assert!(checker.wait().unwrap().success());
     println!(

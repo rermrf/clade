@@ -1,6 +1,8 @@
 //! One durable marker per effect. The worker may be restarted between the
 //! marker and the response; only reconciliation can fill an existing marker.
 mod cards;
+pub(super) mod route;
+use route::Route;
 pub(super) mod git;
 mod proof;
 mod provider;
@@ -14,7 +16,7 @@ use clade_engine::{
     },
 };
 use git::Material;
-use provider::Remote;
+use provider::Endpoint;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +70,8 @@ impl Op {
 #[serde(deny_unknown_fields)]
 struct Binding {
     repository_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_ref: Option<EventId>,
     installation: i64,
     owner: EventId,
     repository: RepositoryId,
@@ -107,7 +111,7 @@ fn sum(domain: &str, v: &impl Serialize) -> Result<String> {
 }
 
 struct State {
-    binding: Binding,
+    binding: Route,
     execution_end: u64,
     grant: String,
     dev: Value,
@@ -151,9 +155,26 @@ impl State {
         if op == Op::Ci {
             return sum("pr_check", self.proposal()?);
         }
+        if matches!(self.binding, Route::Local(_)) {
+            require(
+                matches!(op, Op::Materialize | Op::Review | Op::Verify),
+                "publication_disabled",
+            )?;
+            return sum(
+                "local_intent",
+                &(
+                    &self.dev["workspace"],
+                    &self.dev["repo_id"],
+                    &self.dev["order"],
+                    &self.reference,
+                    &self.dev["scope_digest"],
+                    op.name(),
+                ),
+            );
+        }
         sum(
             "publication_intent",
-            &json!({"repository":self.binding.repository_id,"change":self.reference,"action":op.name(),"order":self.dev["order"],"branch":self.branch(),"base":self.dev["base"],"target":"main"}),
+            &json!({"repository":self.binding.hosted()?.repository_id,"change":self.reference,"action":op.name(),"order":self.dev["order"],"branch":self.branch(),"base":self.dev["base"],"target":"main"}),
         )
     }
     fn pr_body(&self) -> Result<Value> {
@@ -172,7 +193,7 @@ impl State {
         self.fact(Op::Materialize)
     }
     fn binding_hash(&self) -> Result<String> {
-        sum("publication_binding", &self.binding)
+        self.binding.hash()
     }
     fn fresh(&self, now: u64, op: Op) -> Result<()> {
         if matches!(op, Op::Ci | Op::Evidence | Op::Authorize) {
@@ -250,6 +271,16 @@ impl State {
                     head: decode(checked["head"].clone())?,
                     tree: decode(checked["tree"].clone())?,
                     commit_sha256: hash(text(&checked["commit"])?.as_bytes()),
+                    diff: if self.dev["scope"]["mode"] == "local" {
+                        Some(decode(checked["diff"].clone())?)
+                    } else {
+                        None
+                    },
+                    assertions: if self.dev["scope"]["mode"] == "local" {
+                        decode(self.dev["scope"]["local_services"]["assertions"].clone())?
+                    } else {
+                        Default::default()
+                    },
                     manifest: projected(suite, &self.material.base, &inputs).map_err(invalid)?,
                     issued_ms: now,
                     deadline_ms: self.execution_end.min(now + u64::from(suite.test_ms())),
@@ -290,34 +321,48 @@ impl Context<'_, '_> {
         Ok(policy)
     }
     fn publication_state(&mut self, order: &RunId, reference: &str) -> Result<State> {
+        self.load_state(order, reference, true)
+    }
+    fn local_state(&mut self, order: &RunId, reference: &str) -> Result<State> {
+        self.load_state(order, reference, false)
+    }
+    fn state_for(&mut self, order: &RunId, reference: &str, op: Op) -> Result<State> {
+        if matches!(op, Op::Materialize | Op::Verify | Op::Review) {
+            self.local_state(order, reference)
+        } else {
+            self.publication_state(order, reference)
+        }
+    }
+    fn load_state(&mut self, order: &RunId, reference: &str, outbound: bool) -> Result<State> {
         require(sha256(reference) && !self.simulated()?, "invalid_reference")?;
         let c = self.work_card(order, Purpose::Develop, None)?;
         require(
             c.approved()?
-                && c.bundle["origin"] != "live"
+                && (c.bundle["origin"] != "live"
+                    || (!outbound && c.bundle["scope"]["mode"] == "local"))
                 && c.bundle["scope"]["editor"].is_object(),
             "not_approved",
         )?;
         let dev = c.bundle;
         let repo = decode(dev["repo_id"].clone())?;
-        let binding = self.publication_binding(&repo)?;
-        require(
-            dev["repository"] == binding.repository.as_str(),
-            "repository_mismatch",
-        )?;
+        let binding = self.route(&dev, outbound)?;
+        let local = matches!(binding, Route::Local(_));
         let reg = self.registry(&repo)?;
         let profile = self.current_profile(&decode::<Ref>(dev["profile"].clone())?, &reg)?;
         let (spec, status) = self.acceptance(&decode(dev["acceptance"].clone())?)?;
         require(
             status == "frozen"
-                && [Stage::Candidate, Stage::Pr].iter().all(|stage| {
-                    profile
-                        .body
-                        .selected
-                        .handlers
-                        .iter()
-                        .any(|h| h.stage == *stage)
-                }),
+                && [Stage::Candidate, Stage::Pr]
+                    .iter()
+                    .filter(|s| !local || **s == Stage::Candidate)
+                    .all(|stage| {
+                        profile
+                            .body
+                            .selected
+                            .handlers
+                            .iter()
+                            .any(|h| h.stage == *stage)
+                    }),
             "missing_check",
         )?;
         for (role, id) in [("materialize", "materialize"), ("review", "review")] {
@@ -367,7 +412,11 @@ impl Context<'_, '_> {
             "target_mismatch",
         )?;
         let ws = self.workspace.as_str();
-        let row=self.tx.query_opt("SELECT q.record,q.digest,e.record,x.reason IS NOT NULL FROM clade.proposals q LEFT JOIN clade.proposal_evidence e ON (e.workspace,e.reference,e.q)=(q.workspace,q.reference,q.digest) LEFT JOIN clade.proposal_stops x ON (x.workspace,x.reference,x.q)=(q.workspace,q.reference,q.digest) WHERE q.workspace=$1 AND q.reference=$2 ORDER BY q.serial DESC LIMIT 1",&[&ws,&reference])?;
+        let row = if local {
+            None
+        } else {
+            self.tx.query_opt("SELECT q.record,q.digest,e.record,x.reason IS NOT NULL FROM clade.proposals q LEFT JOIN clade.proposal_evidence e ON (e.workspace,e.reference,e.q)=(q.workspace,q.reference,q.digest) LEFT JOIN clade.proposal_stops x ON (x.workspace,x.reference,x.q)=(q.workspace,q.reference,q.digest) WHERE q.workspace=$1 AND q.reference=$2 ORDER BY q.serial DESC LIMIT 1",&[&ws,&reference])?
+        };
         let proposal: Option<Value> = row.as_ref().map(|r| r.get(0));
         let evidence = row.as_ref().and_then(|r| r.get(2));
         let stopped = row.as_ref().is_some_and(|r| r.get(3));
@@ -376,9 +425,13 @@ impl Context<'_, '_> {
             .and_then(|p| p["serial"].as_i64())
             .unwrap_or(0);
         let mut facts = json!({});
-        for r in self.tx.query("SELECT action,result,digest FROM clade.publication_intents JOIN clade.publication_receipts USING(workspace,intent) WHERE workspace=$1 AND reference=$2 AND round IN (0,$3)",&[&ws,&reference,&round])?{
+        for r in self.tx.query("SELECT action,result,digest,request,applied_ms FROM clade.publication_intents JOIN clade.publication_receipts USING(workspace,intent) WHERE workspace=$1 AND reference=$2 AND round IN (0,$3) AND (NOT $4 OR action IN ('materialize','review','verify'))",&[&ws,&reference,&round,&local])?{
             let value:Value=r.get(1);require(sum("publication_receipt",&value)?==r.get::<_,&str>(2),"invalid_receipt")?;
-            facts[r.get::<_,&str>(0)]=value;
+            let action=r.get::<_,&str>(0);
+            if outbound && dev["scope"]["mode"]=="local" && matches!(action,"review"|"verify"){
+                self.verify_envelope(&repo,&r.get(3),&value,r.get(4))?;
+            }
+            facts[action]=value;
         }
         let state = State {
             stopped,
@@ -411,7 +464,12 @@ impl Context<'_, '_> {
         order: &RunId,
         reference: &str,
     ) -> Result<Value> {
-        let s = self.publication_state(order, reference)?;
+        let s = self.local_state(order, reference)?;
+        if matches!(s.binding, Route::Local(_)) {
+            return Ok(
+                json!({"reference":reference,"mode":"local","origin":s.dev["origin"],"facts":s.facts,"outbound":false}),
+            );
+        }
         let permit = self.tx.query_opt(
             "SELECT digest,expires_ms FROM clade.merge_permits WHERE workspace=$1 AND reference=$2",
             &[&self.workspace.as_str(), &reference],
@@ -475,7 +533,7 @@ impl Store {
         Ok(())
     }
     fn observe(&mut self, s: &State, op: Op) -> Result<Value> {
-        let result = Remote::new(s)?.current(s, op);
+        let result = Endpoint::new(s)?.current(s, op);
         if let Err(Error::Refused(reason)) = &result
             && let Some(q) = &s.proposal
             && matches!(op, Op::Authorize | Op::Ci | Op::Snapshot | Op::Evidence)
@@ -527,7 +585,7 @@ impl Store {
             return self.recover(cmd);
         }
         let s = self.publication_lock(|c| {
-            let s = c.publication_state(&cmd.order, &cmd.reference)?;
+            let s = c.state_for(&cmd.order, &cmd.reference, op)?;
             if op.purpose().is_some() {
                 c.approval(&s, cmd, op)?;
             }
@@ -551,7 +609,7 @@ impl Store {
         if let Some(result) = s.facts.get(op.name()) {
             return Ok(result.clone());
         }
-        let remote = Remote::new(&s)?;
+        let remote = Endpoint::new(&s)?;
         let observation = if matches!(
             op,
             Op::Snapshot | Op::Evidence | Op::Authorize | Op::PublishRef | Op::CreatePr | Op::Ci
@@ -575,7 +633,7 @@ impl Store {
                         }
                         let q=sum("proposal",&observation)?;
                         let n=observation["number"].as_i64().ok_or(Error::CorruptData)?;
-                        c.tx.execute("INSERT INTO clade.proposal_links VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&ws,&s.reference,&s.binding.repository_id,&n])?;
+                        c.tx.execute("INSERT INTO clade.proposal_links VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",&[&ws,&s.reference,&s.binding.hosted()?.repository_id,&n])?;
                         require(c.tx.query_opt("SELECT 1 FROM clade.proposal_links WHERE workspace=$1 AND reference=$2 AND number=$3",&[&ws,&s.reference,&n])?.is_some(),"proposal_conflict")?;
                         let inserted=c.tx.execute("INSERT INTO clade.proposals VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",&[&ws,&s.reference,&observation["serial"].as_i64(),&observation,&q])?;
                         require(inserted==1 || current.proposal.as_ref()==Some(&observation),"proposal_conflict")?;
@@ -649,19 +707,20 @@ impl Store {
         // Check is query-only against the provider. A marker is never erased.
         let (binding,origin,op,req,frozen)=self.publication_tx(true,|c|{
             let ws=c.workspace.as_str();
-            let row=c.tx.query_opt("SELECT i.action,i.request,w.repo_id,w.bundle->'origin' FROM clade.publication_intents i JOIN clade.work_orders w ON i.workspace=w.workspace AND i.approval=w.digest LEFT JOIN clade.publication_receipts r ON r.workspace=i.workspace AND r.intent=i.intent WHERE i.workspace=$1 AND i.reference=$2 AND r.intent IS NULL ORDER BY i.sent_at LIMIT 1",&[&ws,&cmd.reference])?.ok_or_else(||invalid("not_pending"))?;
+            let row=c.tx.query_opt("SELECT i.action,i.request,w.repo_id,w.bundle FROM clade.publication_intents i JOIN clade.work_orders w ON i.workspace=w.workspace AND i.approval=w.digest LEFT JOIN clade.publication_receipts r ON r.workspace=i.workspace AND r.intent=i.intent WHERE i.workspace=$1 AND i.reference=$2 AND r.intent IS NULL ORDER BY i.sent_at LIMIT 1",&[&ws,&cmd.reference])?.ok_or_else(||invalid("not_pending"))?;
             let op:Op=decode(json!(row.get::<_,&str>(0)))?;
             let req:Value=row.get(1);
             require(req["order"]==cmd.order.as_str(),"target_mismatch")?;
-            let binding=c.publication_binding(&decode(json!(row.get::<_,&str>(2)))?)?;
-            require(req["binding"]==sum("publication_binding",&binding)?,"target_mismatch")?;
+            let dev:Value=row.get(3);
+            let binding=c.route(&dev,!matches!(op,Op::Materialize|Op::Review|Op::Verify))?;
+            require(req["binding"]==binding.hash()?,"target_mismatch")?;
             let frozen:bool=c.tx.query_one("SELECT frozen FROM clade.snapshot_gate WHERE workspace=$1",&[&ws])?.get(0);
-            Ok((binding,row.get::<_,Value>(3),op,req,frozen))
+            Ok((binding,dev["origin"].clone(),op,req,frozen))
         })?;
         if matches!(op, Op::PublishRef | Op::CreatePr) {
             // Reconciliation of an external fact requires the isolated read
             // role and original binding, not a still-active business grant.
-            let result = Remote::connect(&binding, &origin)?.receipt(op, &req)?;
+            let result = Endpoint::connect(&binding, &origin)?.receipt(op, &req)?;
             return self.record_external(cmd, op, &req, result, None);
         }
         if frozen && op == Op::Materialize {
@@ -672,13 +731,13 @@ impl Store {
             return Ok(json!({"observed":true,"historical":true}));
         }
         if frozen && matches!(op, Op::Review | Op::Verify | Op::Ci) {
-            let (reply, ms) = Remote::connect(&binding, &origin)?.receipt(op, &req)?;
+            let (reply, ms) = Endpoint::connect(&binding, &origin)?.receipt(op, &req)?;
             self.publication_tx(true, |c| c.replay_proof(&req, &reply, ms))?;
             let historical = json!({"historical":true,"proof":sum(if op==Op::Review{"review_proof"}else{"evidence_proof"},&reply)?,"valid_until_ms":0});
             return self.record_external(cmd, op, &req, (historical, ms), Some(&reply));
         }
         let active = self.publication_lock(|c| {
-            let s = c.publication_state(&cmd.order, &cmd.reference)?;
+            let s = c.state_for(&cmd.order, &cmd.reference, op)?;
             if op == Op::Ci {
                 c.submitted(&s)?;
                 s.fresh(c.now()?, op)?;
@@ -686,10 +745,10 @@ impl Store {
             Ok(s)
         });
         if op == Op::Ci && matches!(active, Err(Error::Refused(_) | Error::Unauthorized)) {
-            let (proof, ms) = Remote::connect(&binding, &origin)?.receipt(op, &req)?;
+            let (proof, ms) = Endpoint::connect(&binding, &origin)?.receipt(op, &req)?;
             self.publication_tx(true, |c| c.replay_proof(&req, &proof, ms))?;
             require(
-                proof["body"]["app"] == binding.check_app
+                proof["body"]["app"] == binding.hosted()?.check_app
                     && proof["body"]["check_id"].as_u64().is_some_and(|n| n > 0),
                 "untrusted_check",
             )?;
@@ -700,7 +759,7 @@ impl Store {
         let (result, applied) = if op == Op::Materialize {
             (s.material.materialize(&req, true)?, None)
         } else {
-            let (reply, ms) = Remote::new(&s)?.receipt(op, &req)?;
+            let (reply, ms) = Endpoint::new(&s)?.receipt(op, &req)?;
             (reply, Some(ms))
         };
         self.accept(cmd, &s, op, &req, result, applied)
@@ -771,10 +830,12 @@ impl Context<'_, '_> {
         let material = self.restore_material(reference)?;
         let change = material.record.clone();
         let subject: Subject = decode(change["body"]["subject"].clone())?;
-        let binding = self.publication_binding(&subject.repo_id)?;
+
         let ws = self.workspace.as_str();
         let marker=self.tx.query_opt("SELECT w.bundle,w.digest FROM clade.publication_intents i JOIN clade.work_orders w ON w.workspace=i.workspace AND w.digest=i.approval WHERE i.workspace=$1 AND i.reference=$2 AND i.intent=$3 AND w.action='develop'",&[&ws,&reference,&text(&request["intent"])?])?.ok_or_else(||invalid("material_unavailable"))?;
         let dev: Value = marker.get(0);
+        let binding = self.route(&dev, request["action"] == "ci")?;
+        require(request["binding"] == binding.hash()?, "target_mismatch")?;
         let grant: &str = marker.get(1);
         let original = &change["body"]["development_grant"];
         require(
@@ -837,7 +898,7 @@ impl Context<'_, '_> {
         result: &Value,
         applied: i64,
     ) -> Result<()> {
-        let binding = self.publication_binding(repo)?;
+        require(self.tx.query_opt("SELECT FROM clade.change_sets WHERE workspace=$1 AND reference=$2 AND record->>'repo_id'=$3",&[&self.workspace.as_str(),&text(&request["reference"])?,&repo.as_str()])?.is_some(),"target_mismatch")?;
         let op: Op = decode(request["action"].clone())?;
         let row = self
             .tx
@@ -862,8 +923,7 @@ impl Context<'_, '_> {
             "evidence_proof"
         };
         require(
-            request["binding"] == sum("publication_binding", &binding)?
-                && result["proof"] == sum(domain, &envelope)?,
+            result["proof"] == sum(domain, &envelope)?,
             "material_unavailable",
         )?;
         Ok(())
@@ -913,7 +973,7 @@ impl Context<'_, '_> {
         )
     }
     fn same_state(&mut self, cmd: &Command, expected: &State, op: Op) -> Result<State> {
-        let state = self.publication_state(&cmd.order, &cmd.reference)?;
+        let state = self.state_for(&cmd.order, &cmd.reference, op)?;
         require(
             expected.grant == state.grant
                 && expected.binding_hash()? == state.binding_hash()?

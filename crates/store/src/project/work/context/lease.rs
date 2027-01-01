@@ -89,12 +89,25 @@ impl Context<'_, '_> {
             let editor = &bundle["scope"]["editor"];
             match op {
                 Operation::Poll { .. } if editor.is_null() => {}
+                Operation::AgentPoll {
+                    processors,
+                    model_image,
+                    test_image,
+                    permit,
+                    ..
+                } if native
+                    && bundle["scope"]["mode"] == "local"
+                    && bundle["scope"]["model_policy_ref"] == *permit
+                    && bundle["scope"]["processors_digest"] == *processors
+                    && editor["model_image"] == *model_image
+                    && editor["toolchain"]["image_digest"] == *test_image => {}
                 Operation::ProcessorPoll {
                     processors,
                     model_image,
                     test_image,
                     ..
                 } if native
+                    && bundle["scope"]["mode"].is_null()
                     && bundle["scope"]["processors_digest"] == *processors
                     && editor["model_image"] == *model_image
                     && editor["toolchain"]["image_digest"] == *test_image => {}
@@ -133,6 +146,12 @@ impl Context<'_, '_> {
                 progress: now,
                 device: device.clone(),
             };
+            if lease.agent() {
+                self.agent_permit(&lease)?;
+                if !self.agent_available(&lease)? {
+                    continue;
+                }
+            }
             // Reserve a complete first turn before touching the previous attempt.
             // A depleted order must not starve other orders on this device.
             let parts = self.required_parts(lease.scope())?;
@@ -140,15 +159,21 @@ impl Context<'_, '_> {
             usage.bytes += parts.iter().map(|p| p.text.len()).sum::<usize>();
             usage.reads += parts.len();
             let mut reserve = usage.clone();
-            reserve.turns += 1;
-            if let Some(output) = lease.scope()["context_budget"]["processor"]["output"].as_u64() {
-                reserve.output_reserved += output as usize;
-                reserve.tests += 1;
-                reserve.actions += 3;
-                let pending:i64=self.tx.query_one("SELECT count(*) FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND reserved",&[&ws,&lease.hash])?.get(0);
-                reserve.actions += pending as usize;
+            if lease.agent() {
+                agent::minimum(lease.scope(), &parts, &mut reserve)?;
+            } else {
+                reserve.turns += 1;
+                if let Some(output) =
+                    lease.scope()["context_budget"]["processor"]["output"].as_u64()
+                {
+                    reserve.output_reserved += output as usize;
+                    reserve.tests += 1;
+                    reserve.actions += 3;
+                    let pending:i64=self.tx.query_one("SELECT count(*) FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND reserved",&[&ws,&lease.hash])?.get(0);
+                    reserve.actions += pending as usize;
+                }
+                reserve.tokens += assemble(&lease.fence, 1, &parts).map_err(invalid)?.len();
             }
-            reserve.tokens += assemble(&lease.fence, 1, &parts).map_err(invalid)?.len();
             if Limits::from_scope(lease.scope(), lease.reader.turns)?
                 .check(&reserve)
                 .is_err()
@@ -227,8 +252,17 @@ impl Context<'_, '_> {
             Operation::Heartbeat { .. } => l.deadline = l.expires.min(now + LEASE),
             Operation::Search { .. }
             | Operation::CandidatePoll { .. }
+            | Operation::AgentPoll { .. }
             | Operation::ProcessorPoll { .. }
             | Operation::Poll { .. } => {
+                return Ok(());
+            }
+            Operation::Agent { step, .. }
+                if matches!(
+                    **step,
+                    clade_engine::device::context::agent::Step::Lookup { .. }
+                ) =>
+            {
                 return Ok(());
             }
             _ => l.progress = now,

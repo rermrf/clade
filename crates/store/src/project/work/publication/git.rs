@@ -174,6 +174,70 @@ fn commit_text(request: &Value, base: &str, tree: &str) -> Result<String> {
     Ok(raw)
 }
 impl Material {
+    // Diff only the changed projection. No commit, checkout or operator repository
+    // exists here. Tree and change identities are calculated over the full B.
+    pub(in crate::project::work) fn preview(&self) -> Result<(String, String)> {
+        let scratch = tempfile::tempdir().map_err(|_| failure())?;
+        let format = self.format()?;
+        let repo = Repo {
+            dir: scratch.path().to_path_buf(),
+            format,
+            end: Instant::now() + Duration::from_secs(8),
+        };
+        let version = repo.text(&["--version"], vec![])?;
+        repo.run(
+            &[
+                "init",
+                "--bare",
+                &format!("--object-format={}", format.name()),
+                "--initial-branch=main",
+                "--template=",
+            ],
+            vec![],
+        )?;
+        let tree = |set: Vec<File>| -> Result<String> {
+            let oid = if set.is_empty() {
+                format.object("tree", b"")
+            } else {
+                clade_engine::project::candidate::file_tree(&set, format, true).map_err(invalid)?
+            };
+            let map = set
+                .iter()
+                .map(|f| (f.path.as_str(), f.text.as_str()))
+                .collect();
+            repo.write_tree(&map, oid.value.as_str())?;
+            Ok(oid.value.as_str().to_owned())
+        };
+        let before = tree(
+            self.base
+                .files
+                .iter()
+                .filter(|f| self.edits.iter().any(|e| e.path == f.path))
+                .cloned()
+                .collect(),
+        )?;
+        let after = tree(self.edits.clone())?;
+        let patch = repo.text(
+            &[
+                "diff-tree",
+                "-r",
+                "--patch",
+                "--text",
+                "--full-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                "--no-commit-id",
+                &before,
+                &after,
+            ],
+            vec![],
+        )?;
+        self.check_patch(&patch)?;
+        require(!patch.is_empty() && patch.len() <= 65536, "diff_overflow")?;
+        Ok((version.trim().to_owned(), patch))
+    }
     pub(in crate::project::work) fn check_recorded(
         &self,
         request: &Value,
@@ -352,6 +416,13 @@ impl Material {
         )?;
         if native {
             self.check_patch(&diff)?;
+            if let Some(review) = body.get("confirmation") {
+                require(
+                    review["patch"] == hash(diff.as_bytes())
+                        && review["git"] == repo.text(&["--version"], vec![])?.trim(),
+                    "stale_diff",
+                )?;
+            }
         }
         require(!diff.is_empty() && !diff.contains('\0'), "diff_mismatch")?;
         Ok(

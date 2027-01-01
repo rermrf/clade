@@ -56,16 +56,35 @@ impl Binding {
         )
     }
 }
-pub(super) struct Remote<'a> {
-    policy: &'a Binding,
+pub(super) struct Endpoint<'a> {
+    policy: &'a Route,
     agent: Agent,
     base: String,
 }
-impl<'a> Remote<'a> {
+impl<'a> Endpoint<'a> {
     pub(super) fn new(s: &'a State) -> Result<Self> {
         Self::connect(&s.binding, &s.dev["origin"])
     }
-    pub(super) fn connect(p: &'a Binding, origin: &Value) -> Result<Self> {
+    pub(super) fn connect(policy: &'a Route, origin: &Value) -> Result<Self> {
+        if let Route::Local(s) = policy {
+            let agent = Agent::config_builder()
+                .proxy(None)
+                .max_redirects(0)
+                .max_idle_connections(0)
+                .timeout_global(Some(Duration::from_secs(3)))
+                .build()
+                .into();
+            return Ok(Self {
+                policy,
+                agent,
+                base: format!(
+                    "http://127.0.0.1:{}/v1/local/{}",
+                    s.checker_port,
+                    text(origin)?
+                ),
+            });
+        }
+        let p = policy.hosted()?;
         let address = if p.local_port > 0 {
             require(*origin == "fixture", "invalid_origin")?;
             format!("http://127.0.0.1:{}", p.local_port)
@@ -89,18 +108,24 @@ impl<'a> Remote<'a> {
             .build()
             .into();
         Ok(Self {
-            policy: p,
+            policy,
             base,
             agent,
         })
     }
     fn call(&self, op: Op, path: &str, write: Option<(&str, &str, Value)>) -> Result<Value> {
         let mut url = format!("{}{path}", self.base);
-        if matches!(op, Op::Verify | Op::Review | Op::Ci) {
-            url = if self.policy.local_port != 0 {
+        if matches!(self.policy, Route::Local(_)) {
+            require(
+                matches!(op, Op::Verify | Op::Review),
+                "publication_disabled",
+            )?;
+        } else if matches!(op, Op::Verify | Op::Review | Op::Ci) {
+            let p = self.policy.hosted()?;
+            url = if p.local_port != 0 {
                 url.replacen(
-                    &format!(":{}/", self.policy.local_port),
-                    &format!(":{}/", self.policy.checker_port),
+                    &format!(":{}/", p.local_port),
+                    &format!(":{}/", p.checker_port),
                     1,
                 )
             } else {
@@ -121,7 +146,10 @@ impl<'a> Remote<'a> {
                 .get(&url)
                 .header(
                     "Authorization",
-                    format!("Bearer {}", credential("READ", &self.policy.read_key)?),
+                    format!(
+                        "Bearer {}",
+                        credential("READ", self.policy.credential("READ")?)?
+                    ),
                 )
                 .call()
         }
@@ -138,8 +166,17 @@ impl<'a> Remote<'a> {
             .map_err(|_| invalid("provider_response"))?;
         require(
             !crate::contains_nul(&reply)
-                && reply["repository_id"] == self.policy.repository_id
-                && reply["installation"] == self.policy.installation,
+                && match self.policy {
+                    Route::Local(_) => {
+                        reply["binding"] == self.policy.hash()?
+                            && reply.get("installation").is_none()
+                            && reply.get("repository_id").is_none()
+                    }
+                    Route::Hosted(p) => {
+                        reply["repository_id"] == p.repository_id
+                            && reply["installation"] == p.installation
+                    }
+                },
             "repository_mismatch",
         )?;
         Ok(reply)
@@ -147,17 +184,25 @@ impl<'a> Remote<'a> {
     pub(super) fn preflight(&self, op: Op) -> Result<()> {
         let (role, key) = self.role(op)?;
         credential(role, key)?;
-        credential("READ", &self.policy.read_key)?;
+        credential("READ", self.policy.credential("READ")?)?;
         if op == Op::Review {
-            credential("REVIEW_PROOF", &self.policy.review_proof)?;
+            credential("REVIEW_PROOF", self.policy.credential("REVIEW_PROOF")?)?;
         }
         if matches!(op, Op::Verify | Op::Ci) {
-            credential("VERIFY_PROOF", &self.policy.verify_proof)?;
+            credential("VERIFY_PROOF", self.policy.credential("VERIFY_PROOF")?)?;
         }
         Ok(())
     }
     fn role(&self, op: Op) -> Result<(&'static str, &str)> {
-        let p = self.policy;
+        if matches!(self.policy, Route::Local(_)) {
+            let role = match op {
+                Op::Review => "REVIEW",
+                Op::Verify => "VERIFY",
+                _ => return refuse("publication_disabled"),
+            };
+            return Ok((role, self.policy.credential(role)?));
+        }
+        let p = self.policy.hosted()?;
         let (role, key) = match op {
             Op::PublishRef => ("REF", &p.ref_key),
             Op::CreatePr => ("PR", &p.pr_key),
@@ -251,9 +296,9 @@ impl<'a> Remote<'a> {
                         && pr["branch"] == request["branch"]
                         && pr["target"] == "main"
                         && pr["body"] == request["pr"]
-                        && pr["head_repo"] == self.policy.repository_id
-                        && pr["base_repo"] == self.policy.repository_id
-                        && pr["user"] == self.policy.author_id
+                        && pr["head_repo"] == self.policy.hosted()?.repository_id
+                        && pr["base_repo"] == self.policy.hosted()?.repository_id
+                        && pr["user"] == self.policy.hosted()?.author_id
                         && pr["complete"] == true
                         && pr["files"] == request["files"]
                         && pr["changed_files"]
@@ -269,7 +314,7 @@ impl<'a> Remote<'a> {
         Ok((result.clone(), applied))
     }
     pub(super) fn current(&self, s: &State, op: Op) -> Result<Value> {
-        let p = &s.binding;
+        let p = s.binding.hosted()?;
         let h = s.commit()?;
         let state = self.call(
             Op::Snapshot,

@@ -1,5 +1,6 @@
 //! Trusted host for a structured, offline editor. Only approved baseline bytes
 //! enter the model request. Neither untrusted child can write the snapshot.
+mod agent;
 mod checkout;
 pub(crate) mod processor;
 use super::{Client, Result, container::Container};
@@ -150,6 +151,9 @@ impl Session<'_> {
                 return Err("baseline_mismatch");
             }
             self.renew().await?;
+            if self.client.agent {
+                return self.develop(grant, plan, tree, root).await;
+            }
             self.read_sources(grant, &mut parts, &mut reads).await?;
         }
         let wire = assemble(&self.fence, 1, &parts)?;
@@ -214,6 +218,12 @@ impl Session<'_> {
             wire_sha256,
             response_sha256,
         };
+        self.upload(&tree, execution).await
+    }
+    async fn upload(&mut self, tree: &checkout::Snapshot, execution: Execution) -> Result<Value> {
+        let consumed = execution.consumed.clone();
+        let exit = execution.exit;
+        let files = tree.collect()?;
         self.call(Operation::Begin {
             fence: self.fence.clone(),
             execution,
@@ -286,7 +296,19 @@ impl Client {
         } else {
             None
         };
-        let command = if let Some(key) = &binding {
+        let command = if self.agent {
+            let permit = std::env::var("CLADE_MODEL_PERMIT")
+                .ok()
+                .filter(|x| sha256(x))
+                .ok_or("model_capability_denied")?;
+            Operation::AgentPoll {
+                capability: cap.clone(),
+                processors: binding.clone().ok_or("invalid_processors")?,
+                model_image: model.clone(),
+                test_image: test.clone(),
+                permit,
+            }
+        } else if let Some(key) = &binding {
             Operation::ProcessorPoll {
                 capability: cap.clone(),
                 processors: key.clone(),
@@ -317,7 +339,7 @@ impl Client {
             || plan.snapshot.is_some() != self.native
             || plan.model_image != model
             || plan.toolchain.image_digest != test
-            || !matches!(grant["origin"].as_str(), Some("fixture" | "lab"))
+            || (!self.agent && !matches!(grant["origin"].as_str(), Some("fixture" | "lab")))
         {
             return Err("invalid_grant");
         }

@@ -105,7 +105,7 @@ impl State {
         })
     }
     pub(super) fn authenticate(
-        policy: &Binding,
+        policy: &Route,
         op: Op,
         request: &Value,
         reply: &Value,
@@ -116,9 +116,9 @@ impl State {
             "VERIFY_PROOF"
         };
         let expected = if op == Op::Review {
-            &policy.review_proof
+            policy.credential("REVIEW_PROOF")?
         } else {
-            &policy.verify_proof
+            policy.credential("VERIFY_PROOF")?
         };
         let secret = provider::credential(key, expected)?;
         let proof = &reply["body"];
@@ -267,7 +267,7 @@ impl State {
         if op == Op::Ci {
             require(
                 proof["check_id"].as_u64().is_some_and(|n| n > 0)
-                    && proof["app"] == self.binding.check_app,
+                    && proof["app"] == self.binding.hosted()?.check_app,
                 "untrusted_check",
             )?;
             result["check_id"] = proof["check_id"].clone();

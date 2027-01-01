@@ -137,13 +137,121 @@ impl Snapshot {
     ) -> Result<Self> {
         Self::export(repo, root, fence.instance.as_str(), plan, parts, None).await
     }
+    // Authenticate B and H independently. Only changed preimages are needed
+    // to recompute D, and none of those bytes enter the compiler input.
+    async fn verify_delta(
+        repo: &Path,
+        plan: &EditPlan,
+        grant: &clade_engine::project::processor::CheckGrant,
+        pairs: &[(&str, GitOid)],
+        compiled: &Files,
+        expected: &str,
+    ) -> Result<()> {
+        let snapshot = plan.snapshot.as_ref().ok_or("baseline_required")?;
+        let format = plan.format();
+        let base = plan.base.value.as_str();
+        let commit = git(repo, &["cat-file", "commit", base]).await?;
+        if format.object("commit", &commit) != plan.base
+            || hash(&commit) != snapshot.commit_sha256
+            || !commit.starts_with(format!("tree {}\n", plan.base_tree.value.as_str()).as_bytes())
+        {
+            return Err("baseline_mismatch");
+        }
+        let raw = git(repo, &["ls-tree", "-r", "-z", base]).await?;
+        let mut roots = Vec::new();
+        let mut changed = pairs
+            .iter()
+            .map(|(p, k)| (*p, k))
+            .collect::<BTreeMap<_, _>>();
+        let mut before = Vec::new();
+        for entry in raw.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            let (meta, path) = std::str::from_utf8(entry)
+                .map_err(|_| "invalid_tree")?
+                .split_once('\t')
+                .ok_or("invalid_tree")?;
+            let key = GitOid {
+                algorithm: format,
+                value: meta
+                    .strip_prefix("100644 blob ")
+                    .ok_or("invalid_mode")?
+                    .to_string()
+                    .try_into()?,
+            };
+            if !key.valid() {
+                return Err("invalid_tree");
+            }
+            if *changed.get(path).ok_or("diff_mismatch")? == &key {
+                changed.remove(path);
+            } else {
+                if !compiled.contains_key(path)
+                    || !plan
+                        .writes
+                        .iter()
+                        .any(|w| w.path == path && w.ops.contains(&FileOp::Modify))
+                {
+                    return Err("path_denied");
+                }
+                let bytes = git(repo, &["cat-file", "blob", key.value.as_str()]).await?;
+                if bytes.len() > FILE_MAX || format.object("blob", &bytes) != key {
+                    return Err("baseline_mismatch");
+                }
+                before.push(File {
+                    path: path.into(),
+                    text: String::from_utf8(bytes).map_err(|_| "invalid_file")?,
+                });
+            }
+            roots.push((path, key));
+        }
+        if tree_objects(&roots, format, true)?.0 != plan.base_tree {
+            return Err("baseline_mismatch");
+        }
+        let mut after = vec![];
+        for path in changed.keys().copied() {
+            let op = if before.iter().any(|f| f.path == path) {
+                FileOp::Modify
+            } else {
+                FileOp::Add
+            };
+            if !covers(&plan.allowed_reads, path)
+                || !plan
+                    .writes
+                    .iter()
+                    .any(|w| w.path == path && w.ops.contains(&op))
+            {
+                return Err("path_denied");
+            }
+            after.push(File {
+                path: path.into(),
+                text: compiled.get(path).ok_or("diff_mismatch")?.clone(),
+            });
+        }
+        plan.validate(&after.iter().map(Upload::from).collect::<Vec<_>>())?;
+        let (actual, _) = clade_engine::project::candidate::difference_digest(
+            plan,
+            &before,
+            &after,
+            snapshot.repo_id.as_str(),
+            &grant.tree,
+        )?;
+        if actual != expected {
+            return Err("diff_mismatch");
+        }
+        if grant
+            .assertions
+            .iter()
+            .any(|(p, h)| compiled.get(p).is_none_or(|t| hash(t.as_bytes()) != *h))
+        {
+            return Err("assertion_mismatch");
+        }
+        Ok(())
+    }
     pub(super) async fn export(
         repo: &Path,
         root: &Path,
         id: &str,
         plan: &EditPlan,
         parts: &[Part],
-        target: Option<(&GitOid, &GitOid, &str)>,
+        target: Option<&clade_engine::project::processor::CheckGrant>,
     ) -> Result<Self> {
         check(root, true)?;
         check(repo, true)?;
@@ -170,7 +278,8 @@ impl Snapshot {
         {
             return Err("baseline_mismatch");
         }
-        let (commit_id, tree_id) = target.map_or((&plan.base, &plan.base_tree), |(h, t, _)| (h, t));
+        let (commit_id, tree_id) =
+            target.map_or((&plan.base, &plan.base_tree), |g| (&g.head, &g.tree));
         if !commit_id.valid()
             || !tree_id.valid()
             || commit_id.algorithm != format
@@ -182,7 +291,7 @@ impl Snapshot {
         let commit = git(&repo, &["cat-file", "commit", base]).await?;
         if format.object("commit", &commit) != *commit_id
             || plan.snapshot.as_ref().is_some_and(|r| {
-                target.map_or(&r.commit_sha256[..], |(_, _, sha)| sha) != hash(&commit)
+                target.map_or(&r.commit_sha256[..], |g| g.commit_sha256.as_str()) != hash(&commit)
             })
             || !commit.starts_with(format!("tree {}\n", tree_id.value.as_str()).as_bytes())
         {
@@ -273,6 +382,11 @@ impl Snapshot {
         {
             return Err("baseline_mismatch");
         }
+        if let Some(grant) = target
+            && let Some(d) = &grant.diff
+        {
+            Self::verify_delta(&repo, plan, grant, &pairs, &original, d).await?;
+        }
         let dir = root.join(id);
         fs::create_dir(&dir).map_err(|_| "tree_exists")?;
         for (path, text) in &original {
@@ -305,7 +419,7 @@ impl Snapshot {
                 .as_ref()
                 .is_some_and(|s| !s.compile.contains(&file.path))
                 || file.text.contains('\0')
-                || old == Some(&file.text)
+                || self.expected.get(&file.path) == Some(&file.text)
                 || !plan
                     .writes
                     .iter()
@@ -325,7 +439,7 @@ impl Snapshot {
                 &self.dir,
                 &file.path,
                 &file.text,
-                !self.original.contains_key(&file.path),
+                !self.expected.contains_key(&file.path),
             )?;
             self.expected.insert(file.path.clone(), file.text.clone());
         }

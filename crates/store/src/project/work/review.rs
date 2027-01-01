@@ -475,6 +475,13 @@ impl Context<'_, '_> {
                 }
             }
         }
+        if matches!(event.decision, Action::Approve {})
+            && v.action == Purpose::Develop
+            && b["scope"]["mode"] == "local"
+            && b.get("restricted").is_none()
+        {
+            self.model_authorized(b, &c.hash)?;
+        }
         let Some(id) = ceremony else {
             return Ok(json!({"ready":true}));
         };

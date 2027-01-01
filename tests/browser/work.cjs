@@ -11,7 +11,7 @@ const schema='clade.project.v1', workspace='library';
 const report={action:'report',findings:[]}, approve={action:'approve'};
 const answers=createInterface({input:process.stdin});
 async function checkpoint(key) {
-  const event=once(answers,'line',{signal:AbortSignal.timeout(15000)});
+  const event=once(answers,'line',{signal:AbortSignal.timeout(key==='agent-backup'?45000:15000)});
   console.log('CHECK '+key);
   assert.equal((await event)[0],'ok');
 }
@@ -146,7 +146,7 @@ async function main() {
   const editor=processed || publishing || process.env.CLADE_PG_DATABASE==='work_editor';
   if (!reader && !editor) assert.equal(process.env.CLADE_PG_DATABASE,'work_browser');
   if(publishing)process.env.CLADE_PUBLICATION_READ=require('node:crypto').randomBytes(32).toString('hex');
-  const server=spawn(cli,['serve'],{stdio:['ignore','ignore','pipe'],windowsHide:true,timeout:editor?240000:180000});
+  const server=spawn(cli,['serve'],{stdio:['ignore','ignore','pipe'],windowsHide:true,timeout:process.env.CLADE_AGENT_LAB?420000:editor?240000:180000});
   let browser;
   try {
     const [ready]=await once(createInterface({input:server.stderr}),'line',{signal:AbortSignal.timeout(15000)});
@@ -172,7 +172,7 @@ async function main() {
     if(editor){
       const sign=async()=>{await three('develop');await vote(chair,'develop');};
       if(processed){
-        await require('./processors.cjs')({url,get,apply,sign,project,open,chair});return;
+        await require('./processors.cjs')({url,get,apply,sign,project,open,chair,checkpoint});return;
       }
       if(publishing){
         await require('./publication.cjs')({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,three,clickSign,vote,challenge});
@@ -393,4 +393,4 @@ async function main() {
     console.log('PASS: replacement, withdrawal, delayed ceremony, authority expiry, independent historical rollback, account/plan/access revocation');
   } finally {server.kill();await browser?.close();answers.close();process.stdin.destroy();}
 }
-main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate|publication|processors)\.cjs:\d+:\d+/g));process.exitCode=1;});
+main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate|publication|processors|agent)\.cjs:\d+:\d+/g));process.exitCode=1;});
