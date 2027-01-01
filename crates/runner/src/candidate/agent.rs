@@ -3,7 +3,7 @@
 use super::*;
 use clade_engine::{
     EventId,
-    device::context::agent::{self, Action, Response, Step},
+    device::context::agent::{self, Action, Response, Step, v2},
     project::{
         candidate::File,
         processor::{Reason, Suite},
@@ -30,6 +30,81 @@ impl Session<'_> {
             step: Box::new(step),
         })
         .await
+    }
+    async fn codex_turn(
+        &mut self,
+        suite: &Suite,
+        request: &Value,
+        tree: &checkout::Snapshot,
+    ) -> Result<(Response, Value)> {
+        let call_id: EventId =
+            serde_json::from_value(request["call_id"].clone()).map_err(|_| "invalid_request")?;
+        let wire = request["parts"][0]["text"].as_str().ok_or("call_pending")?;
+        if request["wire_sha256"] != hash(wire.as_bytes())
+            || wire.len() > suite.limits.input_window()?
+            || suite.model.image_digest != v2::IMAGE
+        {
+            return Err("invalid_request");
+        }
+        let frame: Value = serde_json::from_str(wire).map_err(|_| "invalid_request")?;
+        let files = tree.collect()?;
+        let deadline = self
+            .until
+            .min(Instant::now() + Duration::from_millis(suite.limits.step_ms.into()));
+        let container = Container::isolated(
+            self.host,
+            v2::IMAGE,
+            self.fence.instance.as_str(),
+            None,
+            deadline,
+        )
+        .await?;
+        let result=step(deadline,async{
+            self.renew().await?;
+            let mut server=crate::codex::isolated::Turn::open(&container).await?;
+            let result= {
+                let run=async{
+                    let raw=server.request(wire).await?;
+                    let sent=self.agent_step(Step::Dispatch{call_id:call_id.clone(),process:container.identity().to_string(),thread:server.thread.clone(),turn:server.turn.clone(),raw}).await?;
+                    let receipt=&sent["parts"][0]["receipt"];
+                    let key=std::env::var("CLADE_MODEL_RECEIPT_KEY").map_err(|_|"model_capability_denied")?;
+                    let (item,terminal)=server.complete(receipt,key.as_bytes(),request["permit"].as_str().ok_or("invalid_grant")?,request["wire_sha256"].as_str().ok_or("invalid_request")?).await?;
+                    let response=Response{
+                        thread:serde_json::from_value(request["thread"].clone()).map_err(|_|"invalid_grant")?,
+                        turn:server.turn.clone().try_into()?,
+                        call_id:call_id.clone(),
+                        draft:request["draft"].as_str().ok_or("invalid_grant")?.into(),
+                        result:v2::translate(receipt["text"].as_str().ok_or("invalid_receipt")?,&frame,&tree.issued_files(&frame)?,&files,suite.test.id.clone())?,
+                    };
+                    let completion=Step::Complete{call_id:call_id.clone(),wire:wire.into(),files,receipt:receipt.clone(),item,terminal};
+                    let mut status=match self.agent_step(completion).await{
+                        Ok(v)=>v,
+                        Err("transport_error")=>self.agent_step(Step::Lookup{call_id:call_id.clone()}).await?,
+                        Err(e)=>return Err(e)
+                    };
+                    let m=if status["manifest"].is_object(){&status["manifest"]}else{&status};
+                    if status["call_id"]!=call_id.as_str()||!status["consumed"].is_string()||m["turn"]!=server.turn||
+                        m["response_sha256"]!=hash(json!(response).to_string().as_bytes())||m["provider"]!=receipt["fact"]{return Err("invalid_receipt")}
+                    status["state"]=m["state"].clone();
+                    Ok((response,status))
+                };
+                tokio::pin!(run);
+                loop{
+                    tokio::select!{biased;
+                        _=tokio::signal::ctrl_c()=>break Err("cancelled"),
+                        _=tokio::time::sleep_until((deadline-Duration::from_millis(200)).into())=>break Err("timeout"),
+                        r=&mut run=>break r,
+                        _=tokio::time::sleep(Duration::from_secs(5))=>{
+                            if let Err(e)=self.call(Operation::Heartbeat{fence:self.fence.clone()}).await{break Err(e)}
+                        }
+                    }
+                }
+            };
+            if result.is_err(){server.interrupt().await}
+            result
+        }).await;
+        container.close().await.map_err(|_| "cleanup_failed")?;
+        result
     }
     async fn invoke(
         &mut self,
@@ -168,14 +243,28 @@ impl Session<'_> {
             .as_ref()
             .ok_or("invalid_processors")?;
         let permit = &grant["model_permit"];
-        let id = clade_engine::project::digest_version("model_permit", permit, 2)?;
+        let codex = permit["adapter"] == v2::PROTOCOL;
+        let id = clade_engine::project::digest_version(
+            if codex {
+                "codex_permit"
+            } else {
+                "model_permit"
+            },
+            permit,
+            2,
+        )?;
         if grant["model_policy_ref"] != id
             || std::env::var("CLADE_MODEL_PERMIT").as_deref() != Ok(&id)
             || permit["origin"] != grant["origin"]
             || permit["model_image"] != plan.model_image
             || permit["outbound"] != false
             || permit["fee_micros"] != 0
-            || permit["adapter"] != agent::PROTOCOL
+            || (!codex && permit["adapter"] != agent::PROTOCOL)
+            || (codex
+                && (permit["offline"]["profile"]
+                    != v2::contract(permit["offline"]["profile"]["handoff"] == true)
+                    || permit["origin"] != "fixture"
+                    || plan.model_image != v2::IMAGE))
             || (permit["origin"] == "live"
                 && std::env::var("CLADE_LIVE_MODEL_IMAGE").as_deref() != Ok(&plan.model_image))
         {
@@ -183,15 +272,23 @@ impl Session<'_> {
         }
         receipt_key(permit)?;
         let admission_only = permit["admission_only"] == true;
-        let (raw,_)=self.execute(&plan.model_image,None,json!({"method":"initialize","protocol":agent::PROTOCOL,"admission_only":admission_only}).to_string().as_bytes(),Some(suite)).await?;
-        let handshake: Value =
-            serde_json::from_slice(&raw).map_err(|_| "model_capability_denied")?;
-        let thread: EventId = serde_json::from_value(handshake["thread"].clone())
-            .map_err(|_| "model_capability_denied")?;
-        let probe = agent::probe(&grant["origin"], admission_only);
-        if handshake != json!({"thread":thread,"probe":probe}) {
-            return Err("model_capability_denied");
-        }
+        let (thread, probe) = if codex {
+            (
+                uuid::Uuid::new_v4().to_string().try_into()?,
+                v2::probe(&grant["origin"], &permit["offline"]["profile"]),
+            )
+        } else {
+            let (raw,_)=self.execute(&plan.model_image,None,json!({"method":"initialize","protocol":agent::PROTOCOL,"admission_only":admission_only}).to_string().as_bytes(),Some(suite)).await?;
+            let handshake: Value =
+                serde_json::from_slice(&raw).map_err(|_| "model_capability_denied")?;
+            let thread: EventId = serde_json::from_value(handshake["thread"].clone())
+                .map_err(|_| "model_capability_denied")?;
+            let probe = agent::probe(&grant["origin"], admission_only);
+            if handshake != json!({"thread":thread,"probe":probe}) {
+                return Err("model_capability_denied");
+            }
+            (thread, probe)
+        };
         let tag = agent::tag(
             receipt_key(permit)?.as_bytes(),
             &id,
@@ -229,12 +326,21 @@ impl Session<'_> {
             if req["thread"] != thread.as_str() || req["call_id"] != call_id.as_str() {
                 return Err("invalid_request");
             }
-            let (reply, status) = self.invoke(suite, &req, grant).await?;
+            let (reply, status) = if codex {
+                self.codex_turn(suite, &req, &tree).await?
+            } else {
+                self.invoke(suite, &req, grant).await?
+            };
             previous = status["consumed"].as_str().ok_or("call_pending")?.into();
             let state = &status["state"];
             match reply.result {
                 Action::Read { ranges } => {
                     for r in ranges {
+                        if codex
+                            && r.index >= grant["optional"].as_array().ok_or("invalid_grant")?.len()
+                        {
+                            continue;
+                        }
                         let key = (r.index, r.offset, r.limit);
                         if let Some(id) = issued_refs.get(&key) {
                             reads.push(id.clone());

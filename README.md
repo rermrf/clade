@@ -2,9 +2,21 @@
 
 Clade 是一个 Rust 2024 workspace。基于 [RFC](docs/Clade-Rust-RFC.md) 的 M0–M5，M5.5.1 新增了非 CSV 需求、设计和计划的草稿读写。已有执行和交付流程仍使用原有审批与验证契约。阶段记录见[实施计划](docs/changes/clade/plan.md)。
 
+## M5.5.G5.5 Codex 离线实验
+
+用固定版本的真实 Codex App Server 和本机合成回复，在隔离 Rust 微仓中演练读取、局部编辑、失败诊断、复测、Diff 确认与封存。默认关闭，实验没有外部模型通道或交付资格。参见[复验命令与故障恢复](fixtures/m5-5/README.md#codex-offline)和[正式双引擎 B0 记录](docs/changes/clade-m5-5/plan.md#g55-b0)。离线 A1–A5 已完成。[真实推理 A6](docs/changes/clade-m5-5/a6-readiness.md) 待验证，尚缺真实提供方接入与独立授权。
+
+## M5.5.G5 服务契约
+
+用 `cargo test --locked --offline -p clade-store --test service` 复验托管、独立检查、推理计量和交付的隔离契约。[联测说明](fixtures/m5-5/README.md#service-contracts)另用 G3 的本地候选、真实 Rust 验证和独立浏览器签署。新接口不提供真实模型、GitHub 或部署入口，旧版命令与存储 v13 保持原行为。
+
+## M5.5.G4 合并许可恢复
+
+同一候选的未发送许可自然过期后，可在证据和权限仍有效时重新申请、独立三审并签署。可能已发送的意图只允许核对，当前没有产品合并发送器。升级前请先读[许可状态和恢复边界](fixtures/m5-5/README.md#permit-recovery)。
+
 ## M5.5.G3 本地多轮开发
 
-`clade-agentd agent-once` 使用独立模型许可和无工具的结构化适配器，逐轮取章、读源码、编辑、测试、确认 Git 差异并封存。Local 取证可以在没有 GitHub 绑定的情况下生成本地提交、复核并独立验证。仓内的[合成对端与复验说明](fixtures/m5-5/agent/README.md)只验证协议，未执行真实推理。当前状态见[专项计划](docs/changes/clade-m5-5/plan.md#g3-record)。
+`clade-agentd agent-once` 使用独立模型许可和无工具的结构化适配器，逐轮取章、读源码、编辑、测试、确认 Git 差异并封存。Local 取证可以在没有 GitHub 绑定的情况下生成本地提交、复核并独立验证。仓内的[合成对端与复验说明](fixtures/m5-5/agent/README.md)只验证协议，未执行真实推理。当前状态见[专项计划](docs/changes/clade-m5-5/plan.md#g3-b0)。
 
 ## M5.5.G2 受控单次执行
 

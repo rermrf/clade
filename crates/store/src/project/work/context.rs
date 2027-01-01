@@ -250,6 +250,20 @@ impl Store {
                 summary["remaining_ms"] = json!(remaining);
             }
             tx.commit()?;
+            if summary["kind"] == "codex_sent" {
+                agent::codex::send(&mut summary)?;
+                // Execution and accounting survive lost ACKs, bad output, lease
+                // loss and revocation. Only a later Complete may change a draft.
+                let mut tx = Self::transaction(&mut self.client)?;
+                lock_workspace(&mut tx, ws, false)?;
+                let mut ctx = Context {
+                    tx: &mut tx,
+                    workspace: &self.workspace,
+                    request: &internal,
+                };
+                ctx.observe_codex(&device, &summary)?;
+                tx.commit()?;
+            }
             return Ok(summary);
         }
     }

@@ -98,6 +98,8 @@ struct ModelPermit {
     receipt_key: String,
     max_calls: u8,
     admission_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    offline: Option<Value>,
 }
 impl Authority {
     pub(super) fn principal(&self, account: &str, role: Role, action: Purpose) -> Option<&EventId> {
@@ -529,10 +531,50 @@ impl Context<'_, '_> {
             }
             if let Some(permit) = &a.model_permit {
                 let service = a.local_services.as_ref().ok_or(Error::CorruptData)?;
-                if service
-                    .assertions
-                    .keys()
-                    .any(|path| !p.paths.contains(path))
+                use clade_engine::device::context::agent::{self, v2};
+                let adapter_ok = match permit.adapter.as_str() {
+                    agent::PROTOCOL => {
+                        permit.offline.is_none()
+                            && permit.destination == "isolated-stdio"
+                            && permit.meter == "bytes/v1"
+                    }
+                    v2::PROTOCOL => {
+                        let policy = json!(permit.offline);
+                        let key = &policy["proxy_key"];
+                        permit.origin == Origin::Fixture
+                            && !permit.admission_only
+                            && permit.model.as_str() == "clade-local"
+                            && permit.provider.as_str() == "synthetic"
+                            && permit.model_image == v2::IMAGE
+                            && permit.destination == "loopback"
+                            && permit.meter == "offline-bytes/v2"
+                            && key.as_str().is_some_and(clade_engine::delivery::sha256)
+                            && key != &permit.receipt_key
+                            && ![
+                                &service.read_key,
+                                &service.review_key,
+                                &service.verify_key,
+                                &service.review_proof,
+                                &service.verify_proof,
+                            ]
+                            .iter()
+                            .any(|k| key == k.as_str())
+                            && scope["editor"]["toolchain"]["processors"]["test"]["recipe"]
+                                == "rust_workspace"
+                            && permit.max_calls == 8
+                            && policy["port"]
+                                .as_u64()
+                                .is_some_and(|p| (1024..=65535).contains(&p))
+                            && policy
+                                == json!({"profile":v2::contract(policy["profile"]["handoff"]==true),"port":policy["port"],"proxy_key":key})
+                    }
+                    _ => false,
+                };
+                if !adapter_ok
+                    || service
+                        .assertions
+                        .keys()
+                        .any(|path| !p.paths.contains(path))
                     || permit.workspace.as_str() != self.workspace.as_str()
                     || json!(permit.repo_id) != json!(repo)
                     || permit.order != p.order
@@ -542,10 +584,7 @@ impl Context<'_, '_> {
                     || permit.model_image != scope["editor"]["model_image"]
                     || permit.processors != scope["processors_digest"]
                     || json!(permit.data_class) != scope["data_policy"]["class"]
-                    || permit.meter != "bytes/v1"
-                    || permit.adapter != clade_engine::device::context::agent::PROTOCOL
                     || permit.region != "local"
-                    || permit.destination != "isolated-stdio"
                     || permit.retention != "none"
                     || permit.max_calls != reader.turns
                     || !clade_engine::delivery::sha256(&permit.receipt_key)
@@ -566,8 +605,18 @@ impl Context<'_, '_> {
                 }
                 scope["mode"] = json!("local");
                 scope["model_permit"] = json!(permit);
-                scope["model_policy_ref"] =
-                    json!(digest_version("model_permit", permit, 2).map_err(invalid)?);
+                scope["model_policy_ref"] = json!(
+                    digest_version(
+                        if permit.offline.is_some() {
+                            "codex_permit"
+                        } else {
+                            "model_permit"
+                        },
+                        permit,
+                        2
+                    )
+                    .map_err(invalid)?
+                );
                 scope["local_services"] = json!(service);
             }
             self.sign_reader(&mut scope, reader, &p.order, &p.paths)?;

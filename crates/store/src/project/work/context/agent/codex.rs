@@ -1,0 +1,616 @@
+//! Controller-owned dispatch gate for one pinned, zero-cost offline peer.
+//! The host never receives the proxy signing key. No generic network route.
+use super::*;
+use clade_engine::device::context::agent::{Response, v2};
+pub(in crate::project::work::context) fn enabled(scope: &Value) -> bool {
+    scope["model_permit"]["adapter"] == v2::PROTOCOL
+}
+pub(super) fn probe(scope: &Value, origin: &Value) -> Value {
+    if enabled(scope) {
+        v2::probe(origin, &scope["model_permit"]["offline"]["profile"])
+    } else {
+        agent::probe(origin, scope["model_permit"]["admission_only"] == true)
+    }
+}
+// Coordinates and codes are released only for model-created files or
+// complete preimages previously consumed on this exact draft chain. A
+// partial read never authorizes reporting errors from an unseen suffix.
+pub(super) fn known_files(state: &Value, issued: &Value, base: &[File], files: &[Upload]) -> Value {
+    let known = files
+        .iter()
+        .filter(|file| {
+            let path = &file.path;
+            let Some(original) = base.iter().find(|f| f.path == *path) else {
+                return true;
+            };
+            if state["known_files"]
+                .as_array()
+                .is_some_and(|paths| paths.iter().any(|p| p == path))
+            {
+                return true;
+            }
+            let current = state["files"]
+                .as_array()
+                .and_then(|prior| prior.iter().find(|p| p["path"] == *path));
+            let (digest, len) = current.map_or_else(
+                || {
+                    (
+                        json!(hash(original.text.as_bytes())),
+                        json!(original.text.len()),
+                    )
+                },
+                |f| (f["sha256"].clone(), f["bytes"].clone()),
+            );
+            issued.as_array().is_some_and(|references| {
+                references.iter().any(|r| {
+                    r["path"] == *path
+                        && r["before"] == digest
+                        && r["range"] == json!([0, len])
+                        && r["slice"] == digest
+                })
+            })
+        })
+        .map(|file| &file.path)
+        .collect::<Vec<_>>();
+    json!(known)
+}
+fn grant_part(
+    frame: &mut Value,
+    path: &str,
+    before: Option<String>,
+    offset: usize,
+    text: &str,
+) -> Result<()> {
+    let before = before.unwrap_or_else(|| "absent".into());
+    let range = [offset, offset + text.len()];
+    let slice = hash(text.as_bytes());
+    let reference = proof(
+        "codex_slice",
+        &(
+            &frame["draft"],
+            &frame["seq"],
+            &frame["call_id"],
+            path,
+            &before,
+            range,
+            &slice,
+        ),
+    )?;
+    frame["issued"].as_array_mut().ok_or(Error::CorruptData)?.push(json!({"path":path,"range":range,"slice":slice,"before":before,"reference":&reference[..24]}));
+    Ok(())
+}
+pub(super) fn fill(
+    payload: &mut Value,
+    scope: &Value,
+    state: &Value,
+    files: &[File],
+    inputs: &[Part],
+    usage: &mut Usage,
+) -> Result<()> {
+    let profile = &scope["model_permit"]["offline"]["profile"];
+    payload["protocol"] = json!(v2::PROTOCOL);
+    payload["instructions"] = json!(v2::DEV);
+    payload["goal"] = profile["task"].clone();
+    payload["seq"] = state["seq"].clone();
+    payload["files"] = state["files"].clone();
+    payload["writes"] = scope["editor"]["writes"].clone();
+    payload["issued"] = json!([]);
+    let mut available: Vec<Value> = decode(scope["optional"].clone())?;
+    let pivot = available.len();
+    for file in files {
+        available.push(json!({"source":{"kind":"draft","path":file.path,"draft_ref":state["draft"]},"sha256":hash(file.text.as_bytes()),"byte_range":[0,file.text.len()]}));
+    }
+    for rule in scope["editor"]["writes"]
+        .as_array()
+        .ok_or(Error::CorruptData)?
+    {
+        let p = key(&rule["path"])?;
+        if files.iter().any(|f| f.path == p) {
+            continue;
+        }
+        if let Some(base) = available
+            .iter()
+            .find(|a| a["source"]["kind"] == "code" && a["source"]["path"] == p)
+        {
+            for part in inputs
+                .iter()
+                .filter(|part| part.reference["source"] == base["source"])
+            {
+                grant_part(
+                    payload,
+                    p,
+                    Some(key(&base["sha256"])?.into()),
+                    decode(part.reference["byte_range"][0].clone())?,
+                    &part.text,
+                )?;
+            }
+        } else if rule["ops"]
+            .as_array()
+            .is_some_and(|ops| ops.iter().any(|op| op == "add"))
+        {
+            grant_part(payload, p, None, 0, "")?;
+        }
+    }
+    let mut selected = vec![];
+    if state["phase"] == "read" {
+        for piece in decode::<Vec<Piece>>(state["draft_ranges"].clone())? {
+            let file = files
+                .get(
+                    piece
+                        .index
+                        .checked_sub(pivot)
+                        .ok_or_else(|| invalid("source_denied"))?,
+                )
+                .ok_or_else(|| invalid("source_denied"))?;
+            let start = piece.offset;
+            let mut end = start.saturating_add(piece.limit).min(file.text.len());
+            while end > start && !file.text.is_char_boundary(end) {
+                end -= 1
+            }
+            let text = file
+                .text
+                .get(start..end)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalid("invalid_range"))?;
+            grant_part(
+                payload,
+                &file.path,
+                Some(hash(file.text.as_bytes())),
+                start,
+                text,
+            )?;
+            selected.push(json!({"index":piece.index,"offset":start,"text":text}));
+            usage.reads += 1;
+            usage.actions += 1;
+            usage.bytes += text.len();
+        }
+    }
+    payload["available"] = json!(available);
+    payload["selected"] = json!(selected);
+    payload["remaining"] = json!({"turns":8u8.saturating_sub(usage.turns+1),"tests":3usize.saturating_sub(usage.tests),"output_bytes":v2::OUTPUT});
+    Ok(())
+}
+fn secret(permit: &str, expected: &Value) -> Result<Vec<u8>> {
+    ensure(sha256(permit), "invalid_receipt")?;
+    let root = std::env::var_os("CLADE_MODEL_PERMITS").ok_or(Error::Configuration)?;
+    let path = std::path::Path::new(&root).join(format!("proxy-{permit}.key"));
+    let meta = path
+        .symlink_metadata()
+        .map_err(|_| invalid("model_capability_denied"))?;
+    ensure(
+        meta.is_file() && (32..=128).contains(&meta.len()),
+        "model_capability_denied",
+    )?;
+    let bytes = std::fs::read(path).map_err(|_| invalid("model_capability_denied"))?;
+    ensure(hash(&bytes) == *expected, "model_capability_denied")?;
+    Ok(bytes)
+}
+pub(super) fn authorized(scope: &Value) -> Result<()> {
+    if enabled(scope) {
+        let p = &scope["model_permit"];
+        ensure(
+            p["offline"]["profile"] == v2::contract(p["offline"]["profile"]["handoff"] == true)
+                && p["origin"] == "fixture"
+                && p["outbound"] == false,
+            "model_capability_denied",
+        )?;
+        secret(key(&scope["model_policy_ref"])?, &p["offline"]["proxy_key"])?;
+    }
+    Ok(())
+}
+pub(in crate::project::work::context) fn time_floor(
+    scope: &Value,
+    calls: usize,
+    tests: usize,
+) -> Result<u64> {
+    let step: u64 = decode(scope["context_budget"]["processor"]["step_ms"].clone())?;
+    // Leave a clean verification step and ten seconds for release and cleanup.
+    Ok(step * (calls + tests + 1) as u64 + 10_000)
+}
+pub(super) fn capacity(scope: &Value, parts: &[Part], reserve: &mut Usage) -> Result<()> {
+    let limits = &scope["context_budget"];
+    let profile = &scope["model_permit"]["offline"]["profile"];
+    let edits = decode::<usize>(profile["edits"].clone())?;
+    let n = v2::rounds(
+        decode(profile["reads"].clone())?,
+        edits,
+        decode(profile["pages"].clone())?,
+        8usize.saturating_sub(usize::from(reserve.turns)),
+    )
+    .map_err(invalid)?;
+    let mut frame = frame(scope, parts);
+    frame["writes"] = scope["editor"]["writes"].clone();
+    frame["goal"] = profile["task"].clone();
+    // Reserve escaped instructions, metadata, manifest, three small issued
+    // slices and the single-page review in this frozen micro-repository.
+    let size = json!(frame.to_string()).to_string().len() + v2::schema().to_string().len() + 12288;
+    ensure(
+        time_floor(scope, n, edits)? <= decode::<u64>(scope["budget"]["seconds"].clone())? * 1000
+            && size <= v2::INPUT
+            && decode::<usize>(limits["window"].clone())? >= v2::INPUT
+            && decode::<usize>(limits["processor"]["output"].clone())? >= v2::OUTPUT
+            && limits["processor"]["tests"] == 3,
+        "context_overflow",
+    )?;
+    reserve.turns += n as u8;
+    reserve.tests += edits;
+    reserve.actions += n * 2 + 12;
+    reserve.reads += 6;
+    reserve.tokens += n * v2::INPUT;
+    reserve.bytes += n * v2::INPUT;
+    reserve.output_reserved += n * decode::<usize>(limits["processor"]["output"].clone())?;
+    Ok(())
+}
+impl Context<'_, '_> {
+    pub(in crate::project::work::context) fn observe_codex(
+        &mut self,
+        device: &SourceId,
+        summary: &Value,
+    ) -> Result<()> {
+        let ws = self.workspace.as_str();
+        let grant = key(&summary["development"])?;
+        let epoch = decode::<i64>(summary["fence"]["epoch"].clone())?;
+        let call = key(&summary["call_id"])?;
+        let mark:Value=self.tx.query_one("SELECT result FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'='codex_sent' AND result->>'call_id'=$4",&[&ws,&grant,&epoch,&call])?.get(0);
+        let receipt = &summary["parts"][0]["receipt"];
+        let fact = verify(&mark, receipt)?;
+        let event = json!({"kind":"codex_observed","schema":"clade.device.v3","development":grant,"usage":self.reader_usage(grant)?,
+            "call_id":call,"fence":mark["fence"],"fact":fact,"tag":receipt["tag"],"dispatch":proof("codex_sent",&mark)?,"observed_ms":self.now()?});
+        let id = format!("codex-observed:{call}");
+        self.tx.execute("INSERT INTO clade.context_requests(workspace,device,request,fingerprint,digest,epoch,result) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&ws,&device.as_str(),&id,&hash(id.as_bytes()),&grant,&epoch,&event])?;
+        Ok(())
+    }
+    /// Only after the original fence is irrevocably closed. Local provider
+    /// exports are read-only and have no power to initiate another POST.
+    pub(super) fn reconcile_codex(
+        &mut self,
+        pending: &Value,
+        device: &str,
+        epoch: i64,
+    ) -> Result<()> {
+        let ws = self.workspace.as_str();
+        let grant = key(&pending["development"])?;
+        let call = key(&pending["call_id"])?;
+        let now = sql_number(self.now()?)?;
+        if self.tx.query_opt("SELECT FROM clade.work_attempts WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND status='leased' AND deadline>$4 AND expires>$4",&[&ws,&grant,&epoch,&now])?.is_some(){
+            return Ok(())
+        }
+        let marker=self.tx.query_opt("SELECT result FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'='codex_sent' AND result->>'call_id'=$4",&[&ws,&grant,&epoch,&call])?;
+        let termination = if let Some(mark) = marker {
+            let mark: Value = mark.get(0);
+            let digest = key(&mark["body_sha256"])?;
+            ensure(
+                sha256(digest)
+                    && mark["permit"] == pending["permit"]
+                    && mark["wire_sha256"] == pending["wire_sha256"],
+                "invalid_receipt",
+            )?;
+            let cert:Value=if let Some(r)=self.tx.query_opt("SELECT result FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'='codex_observed' AND result->>'call_id'=$4",&[&ws,&grant,&epoch,&call])?{r.get(0)}else{
+            let root = std::env::var_os("CLADE_MODEL_PERMITS").ok_or(Error::Configuration)?;
+            let path = std::path::Path::new(&root).join(format!("observed-{digest}.json"));
+            let Ok(meta) = path.symlink_metadata() else {
+                return Ok(());
+            };
+            ensure(meta.is_file() && meta.len() < 4096, "invalid_receipt")?;
+            let cert: Value = serde_json::from_slice(
+                &std::fs::read(path).map_err(|_| invalid("invalid_receipt"))?,
+            )
+            .map_err(|_| invalid("invalid_receipt"))?;
+            cert};
+            validate_fact(&mark, &cert)?;
+            json!({"status":"completed_discarded","fact":cert["fact"],"tag":cert["tag"]})
+        } else {
+            // Same workspace lock as Dispatch, and no live attempt remains.
+            json!({"status":"not_sent","wire_sha256":pending["wire_sha256"]})
+        };
+        let id = format!("codex-closed:{}", key(&pending["wire_sha256"])?);
+        let event = json!({"kind":"agent_aborted","schema":"clade.device.v3","development":grant,"usage":self.reader_usage(grant)?,
+            "call_id":call,"thread":pending["thread"],"fence":pending["fence"],"termination":termination});
+        self.tx.execute("INSERT INTO clade.context_requests(workspace,device,request,fingerprint,digest,epoch,result) VALUES($1,$2,$3,$4,$5,$6,$7)",&[&ws,&device,&id,&hash(id.as_bytes()),&grant,&epoch,&event])?;
+        Ok(())
+    }
+    pub(super) fn codex_dispatch(
+        &mut self,
+        l: &Lease,
+        pending: &Value,
+        step: &Step,
+        usage: &mut Usage,
+        parts: &mut Vec<Part>,
+    ) -> Result<Value> {
+        let Step::Dispatch {
+            call_id,
+            process,
+            thread,
+            turn,
+            raw,
+        } = step
+        else {
+            return refuse("invalid_transition");
+        };
+        let p = &l.scope()["model_permit"]["offline"];
+        ensure(raw.len() <= v2::INPUT, "context_overflow")?;
+        ensure(
+            serde_json::from_str::<Value>(raw)
+                .is_ok_and(|v| v["input"][2]["content"][0]["text"].is_string()),
+            "unsafe_request",
+        )?;
+        let wire =
+            serde_json::from_str::<Value>(raw).map_err(|_| invalid("unsafe_request"))?["input"][2]
+                ["content"][0]["text"]
+                .clone();
+        let wire = key(&wire)?;
+        ensure(
+            pending["call_id"] == call_id.as_str()
+                && pending["wire_sha256"] == hash(wire.as_bytes())
+                && sha256(process)
+                && [thread, turn].iter().all(|s| v2::id(&json!(s)).is_ok())
+                && pending["thread"] != *thread,
+            "invalid_request",
+        )?;
+        ensure(self.tx.query_opt("SELECT FROM clade.context_requests WHERE workspace=$1 AND result->>'kind'='codex_sent' AND (result->>'call_id'=$2 OR result->>'physical_thread'=$3 OR result->>'process'=$4 OR result->>'physical_turn'=$5) LIMIT 1",&[&self.workspace.as_str(),&call_id.as_str(),thread,process,turn])?.is_none(),"call_conflict")?;
+        let body = v2::normalize(raw, thread, turn, wire).map_err(invalid)?;
+        let digest = hash(body.as_bytes());
+        let now = self.now()?;
+        let deadline = decode::<u64>(pending["requested_ms"].clone())?
+            + decode::<u64>(l.scope()["context_budget"]["processor"]["step_ms"].clone())?;
+        let deadline = deadline
+            .min(decode(l.scope()["model_permit"]["expires_ms"].clone())?)
+            .min(l.deadline as u64);
+        ensure(now < deadline, "model_timeout")?;
+        usage.actions += 1;
+        let extra = body.len().saturating_sub(wire.len());
+        usage.tokens += extra;
+        usage.bytes += extra;
+        parts.push(Part {
+            reference: json!({"provider":digest}),
+            text: body.clone(),
+        });
+        Ok(
+            json!({"kind":"codex_sent","call_id":call_id,"process":process,"physical_thread":thread,"physical_turn":turn,
+          "rpc":[1,2,3],"permit":pending["permit"],"port":p["port"],"proxy_key":p["proxy_key"],
+          "raw_sha256":hash(raw.as_bytes()),"body_sha256":digest,"wire_sha256":pending["wire_sha256"],
+          "input_bytes":body.len(),"reserved_output":v2::OUTPUT,"marked_ms":now,"stop_ms":deadline}),
+        )
+    }
+    pub(super) fn complete(
+        &mut self,
+        l: &Lease,
+        pending: &Value,
+        step: &Step,
+        suite: &Suite,
+    ) -> Result<(Response, usize, String, Value)> {
+        let Step::Complete {
+            call_id,
+            wire,
+            files,
+            receipt,
+            item,
+            terminal,
+        } = step
+        else {
+            return refuse("invalid_transition");
+        };
+        let mark = self.latest(l, "codex_sent")?;
+        ensure(
+            mark["call_id"] == call_id.as_str()
+                && pending["call_id"] == call_id.as_str()
+                && pending["wire_sha256"] == hash(wire.as_bytes())
+                && mark["wire_sha256"] == pending["wire_sha256"]
+                && pending["edits"]
+                    == digest(
+                        "edits",
+                        &Edits {
+                            test: suite.test.id.clone(),
+                            edits: files.clone(),
+                        },
+                    )
+                    .map_err(invalid)?,
+            "invalid_receipt",
+        )?;
+        let fact = verify(&mark, receipt)?;
+        let response = key(&receipt["text"])?;
+        let observed = self.latest(l, "codex_observed")?;
+        ensure(
+            fact["item"] == *item && observed["fact"] == fact && observed["tag"] == receipt["tag"],
+            "invalid_receipt",
+        )?;
+        let secret = std::env::var("CLADE_MODEL_RECEIPT_KEY")
+            .map_err(|_| invalid("model_capability_denied"))?;
+        agent::verify(
+            secret.as_bytes(),
+            key(&mark["permit"])?,
+            key(&mark["wire_sha256"])?,
+            &v2::terminal(&fact),
+            0,
+            terminal,
+        )
+        .map_err(invalid)?;
+        let frame: Value = serde_json::from_str(wire).map_err(|_| invalid("invalid_request"))?;
+        let result = v2::translate(
+            response,
+            &frame,
+            &self.baseline_for(l)?.files,
+            files,
+            suite.test.id.clone(),
+        )
+        .map_err(invalid)?;
+        let turn = decode(mark["physical_turn"].clone())?;
+        let r = Response {
+            thread: decode(pending["thread"].clone())?,
+            draft: key(&pending["draft"])?.into(),
+            call_id: call_id.clone(),
+            turn,
+            result,
+        };
+        Ok((r, response.len(), key(&receipt["tag"])?.into(), fact))
+    }
+}
+fn verify(mark: &Value, receipt: &Value) -> Result<Value> {
+    ensure(
+        receipt.as_object().is_some_and(|o| o.len() == 3)
+            && receipt["text"].is_string()
+            && receipt["tag"].is_string(),
+        "invalid_receipt",
+    )?;
+    let text = key(&receipt["text"])?;
+    ensure(
+        receipt["fact"]["reply_sha256"] == hash(text.as_bytes())
+            && receipt["fact"]["output_bytes"] == text.len(),
+        "invalid_receipt",
+    )?;
+    validate_fact(mark, receipt)
+}
+fn validate_fact(mark: &Value, receipt: &Value) -> Result<Value> {
+    let fact = &receipt["fact"];
+    let output = decode::<usize>(fact["output_bytes"].clone())?;
+    let call = key(&mark["call_id"])?;
+    ensure(
+        output <= v2::OUTPUT
+            && fact["reply_sha256"].as_str().is_some_and(sha256)
+            && *fact
+                == json!({"call_id":call,"request":format!("req_{call}"),"response":format!("resp_{call}"),"item":format!("msg_{call}"),
+       "body_sha256":mark["body_sha256"],"reply_sha256":fact["reply_sha256"],"input_bytes":mark["input_bytes"],"output_bytes":output,
+       "physical_thread":mark["physical_thread"],"physical_turn":mark["physical_turn"],"process":mark["process"],
+       "source":"synthetic","status":"completed","fee_micros":0,"meter":"offline-bytes/v2"}),
+        "invalid_receipt",
+    )?;
+    let policy = key(&mark["permit"])?;
+    agent::verify(
+        &secret(policy, &mark["proxy_key"])?,
+        policy,
+        key(&mark["body_sha256"])?,
+        fact,
+        output,
+        key(&receipt["tag"])?,
+    )
+    .map_err(invalid)?;
+    Ok(fact.clone())
+}
+fn read_bound(
+    stream: &mut std::net::TcpStream,
+    mut buf: &mut [u8],
+    end: std::time::Instant,
+) -> Result<()> {
+    use std::io::Read;
+    while !buf.is_empty() {
+        let left = end
+            .checked_duration_since(std::time::Instant::now())
+            .ok_or_else(|| invalid("call_pending"))?;
+        stream
+            .set_read_timeout(Some(left))
+            .map_err(|_| invalid("call_pending"))?;
+        let n = stream.read(buf).map_err(|_| invalid("call_pending"))?;
+        ensure(n > 0, "call_pending")?;
+        buf = &mut buf[n..];
+    }
+    Ok(())
+}
+/// Called only by the transaction winner after the irreversible mark commits.
+/// Any error leaves the reservation pending. A replay has no body or send right.
+pub(in crate::project::work::context) fn send(summary: &mut Value) -> Result<()> {
+    let body = summary["parts"][0]["text"].take();
+    let permit = key(&summary["permit"])?;
+    let port: u16 = decode(summary["port"].clone())?;
+    let key_bytes = secret(permit, &summary["proxy_key"])?;
+    let ticket = json!([
+        summary["call_id"],
+        summary["physical_thread"],
+        summary["physical_turn"],
+        summary["process"]
+    ]);
+    let tag = agent::tag(
+        &key_bytes,
+        permit,
+        key(&summary["body_sha256"])?,
+        &ticket,
+        0,
+    )
+    .map_err(invalid)?;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::time::Duration;
+    // Authenticate the peer on THIS socket before any prompt bytes leave.
+    // This fixed, single-use loopback protocol has no proxy or redirect.
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let timeout = Duration::from_secs(2);
+    let pending = |_| invalid("call_pending");
+    let end = std::time::Instant::now() + timeout;
+    let mut socket = TcpStream::connect_timeout(&addr, timeout).map_err(pending)?;
+    socket.set_read_timeout(Some(timeout)).map_err(pending)?;
+    socket.set_write_timeout(Some(timeout)).map_err(pending)?;
+    let nonce = Uuid::new_v4().to_string();
+    let header = json!({"permit":permit,"nonce":nonce,"ticket":ticket,"tag":tag,"digest":summary["body_sha256"]});
+    writeln!(socket, "{header}").map_err(pending)?;
+    let mut auth = [0; 64];
+    read_bound(&mut socket, &mut auth, end)?;
+    agent::verify(
+        &key_bytes,
+        permit,
+        key(&summary["body_sha256"])?,
+        &json!({"challenge":nonce}),
+        0,
+        std::str::from_utf8(&auth).map_err(|_| invalid("invalid_receipt"))?,
+    )
+    .map_err(invalid)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| Error::Configuration)?
+        .as_millis();
+    ensure(
+        now < u128::from(decode::<u64>(summary["stop_ms"].clone())?),
+        "model_timeout",
+    )?;
+    writeln!(socket, "{}", key(&body)?).map_err(pending)?;
+    let mut buf = Vec::new();
+    loop {
+        socket
+            .set_read_timeout(Some(
+                end.checked_duration_since(std::time::Instant::now())
+                    .ok_or_else(|| invalid("call_pending"))?,
+            ))
+            .map_err(pending)?;
+        let mut chunk = [0; 4096];
+        let n = socket.read(&mut chunk).map_err(pending)?;
+        if n == 0 {
+            break;
+        }
+        ensure(buf.len() + n <= 32768, "invalid_receipt")?;
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    ensure(buf.len() <= 32768, "invalid_receipt")?;
+    let receipt: Value = serde_json::from_slice(&buf).map_err(|_| invalid("call_pending"))?;
+    verify(summary, &receipt)?;
+    summary["parts"] = json!([{"receipt":receipt}]);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_disclosure_never_releases_suffix_diagnostics() {
+        let base = [File {
+            path: "src/lib.rs".into(),
+            text: "front\nhidden".into(),
+        }];
+        let files = [Upload::from(&base[0])];
+        let before = &files[0].sha256;
+        let state = json!({"files":[]});
+        let mut issued =
+            json!([{"path":files[0].path,"range":[0,5],"before":before,"slice":hash(b"front")}]);
+        assert_eq!(known_files(&state, &issued, &base, &files), json!([]));
+        issued[0]["range"] = json!([0, 12]);
+        assert_eq!(known_files(&state, &issued, &base, &files), json!([]));
+        issued[0]["slice"] = json!(before);
+        assert_eq!(
+            known_files(&state, &issued, &base, &files),
+            json!(["src/lib.rs"])
+        );
+        let newer = json!({"files":[{"path":"src/lib.rs","bytes":14,"sha256":"newer"}]});
+        assert_eq!(known_files(&newer, &issued, &base, &files), json!([]));
+        assert_eq!(
+            known_files(&state, &json!([]), &[], &files),
+            json!(["src/lib.rs"])
+        );
+    }
+}

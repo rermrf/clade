@@ -307,6 +307,7 @@ impl Client {
                 model_image: model.clone(),
                 test_image: test.clone(),
                 permit,
+                adapter: std::env::var("CLADE_AGENT_ADAPTER").ok(),
             }
         } else if let Some(key) = &binding {
             Operation::ProcessorPoll {

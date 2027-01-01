@@ -169,9 +169,31 @@ impl Session<'_> {
             log_sha256: hash(&result.log),
             truncated: result.truncated,
         };
+        use clade_engine::device::context::agent::{self, v2};
+        let codex = std::env::var("CLADE_AGENT_ADAPTER").as_deref() == Ok(v2::PROTOCOL);
+        let location = if codex && observation.reason == Reason::CompileFailed {
+            v2::Location::extract(&result.log, files)
+        } else {
+            None
+        };
+        let witness = if codex {
+            let permit = std::env::var("CLADE_MODEL_PERMIT").map_err(|_| "invalid_grant")?;
+            let key = std::env::var("CLADE_MODEL_RECEIPT_KEY").map_err(|_| "invalid_grant")?;
+            Some(agent::tag(
+                key.as_bytes(),
+                &permit,
+                &observation.invocation,
+                &json!([v2::PROTOCOL, observation, location]),
+                0,
+            )?)
+        } else {
+            None
+        };
         self.call(Operation::Observed {
             fence: self.fence.clone(),
             observation: Box::new(observation.clone()),
+            location,
+            witness,
         })
         .await?;
         Ok(observation)

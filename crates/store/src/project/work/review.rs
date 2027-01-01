@@ -68,6 +68,9 @@ impl Card {
             .filter(|e| matches!(e.decision, Action::Approve {}))
             .map(|e| e.actor.as_str())
     }
+    pub(super) fn replaceable(&self) -> Result<bool> {
+        Ok(self.expired || self.stale.is_some() || matches!(self.step()?, Step::Rejected { .. }))
+    }
     pub(super) fn approved(&self) -> Result<bool> {
         Ok(!self.expired && self.accepted()?)
     }
@@ -234,7 +237,9 @@ impl Context<'_, '_> {
             &[]
         };
         for row in self.tx.query(
-            "SELECT effect,target_key,seq FROM clade.work_grants WHERE workspace=$1 AND digest=$2",
+            "SELECT effect,target_key,seq FROM clade.work_grants WHERE workspace=$1 AND digest=$2
+             UNION ALL SELECT 'merge',w.bundle->>'target_key',i.seq FROM clade.permit_issues i JOIN clade.work_orders w ON w.workspace=i.workspace AND w.digest=i.approval
+             WHERE i.workspace=$1 AND i.approval=$2 AND NOT i.legacy",
             &[&ws, &c.hash],
         )? {
             if key != row.get::<_, &str>(1) || row.get::<_, i32>(2) != c.events.len() as i32 {
@@ -366,6 +371,11 @@ impl Context<'_, '_> {
             self.reader_status(&c.hash, &mut result, who.is_none())?;
         }
         if let Some(reference) = b["publication"].as_str() {
+            if action == Purpose::Merge
+                && let Some(p) = self.permit_status(reference, Some(&c.hash))?
+            {
+                result["permit"] = p;
+            }
             let rows=self.tx.query("SELECT i.action,r.intent IS NOT NULL FROM clade.publication_intents i LEFT JOIN clade.publication_receipts r USING(workspace,intent) WHERE workspace=$1 AND i.reference=$2 AND i.action IN ('publish_ref','create_pr') ORDER BY i.sent_at",&[&self.workspace.as_str(),&reference])?;
             result["publication_steps"] = Value::Array(
                 rows.iter()
@@ -521,6 +531,9 @@ impl Context<'_, '_> {
 
 impl Context<'_, '_> {
     pub(super) fn unused_trial(&mut self, b: &Value) -> Result<()> {
+        if b["action"] == "merge" && b["publication"].is_string() {
+            return self.open_slot(b);
+        }
         let key = b["target_key"].as_str().ok_or(Error::CorruptData)?;
         if self
             .tx

@@ -1,6 +1,6 @@
 # 技术规格 · M5.5 通用化与真实研发闭环
 
-版本 `spec/3` · 2027-01-01 · 沿用 `spec/1`（`7cf57a2`、v5）和 `spec/2`（`62ca0ce`、v11、[兼容性审计](../clade-m5-5-compatibility/research.md)）。[§12](#autonomy)依据 [Codex 专项审计](../clade-codex-autonomy/research.md)增补后续契约。依据另见[原调研](research.md)、[原证据 E1–E24、C01–C12](evidence.md)、[RFC 001](../../Clade-Rust-RFC.md)、[总计划](../clade/plan.md)。.1–.6、G1、G2、G3 已完成，.7 与 M6 暂缓。状态见[唯一实施计划](plan.md)。本规格不授权改代码、推理、外发或部署。
+版本 `spec/3` · 2027-01-01 · 沿用 `spec/1`（`7cf57a2`、v5）和 `spec/2`（`62ca0ce`、v11、[兼容性审计](../clade-m5-5-compatibility/research.md)）。[§12](#autonomy)依据 [Codex 专项审计](../clade-codex-autonomy/research.md)增补后续契约。依据另见[原调研](research.md)、[原证据 E1–E24、C01–C12](evidence.md)、[RFC 001](../../Clade-Rust-RFC.md)、[总计划](../clade/plan.md)。.1–.6、G1、G2、G3、G4、G5 已完成（G5 限隔离契约），.7 与 M6 暂缓。状态见[唯一实施计划](plan.md)。本规格不授权改代码、推理、外发或部署。
 
 **交付判据**：拿一项从未有目标提交或 PR 的需求，让真实 Agent 编写多文件改动。独立人员应能从实际安装的制品反查到需求、设计、决定、输入章节、候选字节、确切提交、评审、测试、批准与回退记录。仅有绿色测试、模拟合并或一个真实 PR 都不够。M5.5 是 M6 的必要前置；仅完成 L2 也不自动启动 M6。
 
@@ -595,7 +595,7 @@ check = {binding_ref,original_intent,original_request_digest}    // 只读，不
 
 ### 12.3 专项验收矩阵
 
-每项均按[计划 G5](plan.md#g5)、[G5.5](plan.md#g55)的正反例及[计划 §2](plan.md#runbook) 通用检查留证。G5-A1、A2 在 §11.6 上叠加 §12.1 的来源、延续及职责检查。下列均为待办。
+每项均按[计划 G5](plan.md#g5)、[G5.5](plan.md#g55)的正反例及[计划 §2](plan.md#runbook) 通用检查留证。G5-A1、A2 在 §11.6 上叠加 §12.1 的来源、延续及职责检查。[G5-A5 隔离契约已完成](plan.md#g5-record)，[G5.5 离线 A1–A5 含双引擎 B0 已完成](plan.md#g55-b0)，[A6 待验证](a6-readiness.md)，未启动真实推理。
 
 | 编号 | 需求 | 输入与动作 | 必须核实的输出与失败判据 |
 |---|---|---|---|

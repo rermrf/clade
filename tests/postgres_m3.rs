@@ -3,6 +3,8 @@ use postgres::{Client, NoTls};
 use serde_json::Value;
 use std::{env, process::Command};
 
+#[path = "support/permit_recovery.rs"]
+mod permit_recovery;
 #[path = "support/work.rs"]
 mod work;
 

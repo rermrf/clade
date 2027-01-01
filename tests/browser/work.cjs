@@ -6,12 +6,13 @@ const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
 const assert = require('node:assert/strict');
 const {enroll,post,run,fixture,write,authorize,layout,click,wait,settled}=require('./review.cjs');
+const proofKeys={};
 const cli=process.env.CLADE_EXEC, order='work-1';
 const schema='clade.project.v1', workspace='library';
 const report={action:'report',findings:[]}, approve={action:'approve'};
 const answers=createInterface({input:process.stdin});
 async function checkpoint(key) {
-  const event=once(answers,'line',{signal:AbortSignal.timeout(key==='agent-backup'?45000:15000)});
+  const event=once(answers,'line',{signal:AbortSignal.timeout(key==='agent-backup'||key.startsWith('service-local ')?45000:15000)});
   console.log('CHECK '+key);
   assert.equal((await event)[0],'ok');
 }
@@ -19,7 +20,7 @@ function project(verb,op,payload,base_rev,expected,id=randomUUID()) {
   const protocol=process.env.CLADE_FIXTURE_FORMAT && /^(work\.(get|propose|renew|withdraw|control)|publish\.request|merge\.request|candidate\.(object|verify)|publication\.get)$/.test(op)?'clade.project.v2':schema;
   const msg={schema:protocol,workspace,op,payload};
   if (verb==='apply') Object.assign(msg,{request_id:id,base_rev});
-  const r=spawnSync(cli,[verb,'-'],{input:JSON.stringify(msg),encoding:'utf8',windowsHide:true,timeout:15000});
+  const r=spawnSync(cli,[verb,'-'],{env:{...process.env,...proofKeys},input:JSON.stringify(msg),encoding:'utf8',windowsHide:true,timeout:15000});
   assert.equal(r.status,expected?2:0,op+' '+r.stderr);
   const wire=JSON.parse(expected?r.stderr:r.stdout);
   assert.equal(wire.schema,protocol); assert.equal(wire.error?.code,expected,op+': '+r.stderr);
@@ -141,12 +142,15 @@ async function readOnly(p) {
 }
 async function main() {
   const reader=process.env.CLADE_PG_DATABASE==='work_context';
-  const publishing=['work_missing','work_frozen','work_native','work_wide','work_publish','work_renew','work_reconcile','work_elapsed'].includes(process.env.CLADE_PG_DATABASE);
+  const publishing=['work_missing','work_frozen','work_native','work_wide','work_publish','work_permits','work_renew','work_reconcile','work_elapsed'].includes(process.env.CLADE_PG_DATABASE);
   const processed=['work_sources','work_processors','work_compile','work_failure'].includes(process.env.CLADE_PG_DATABASE);
   const editor=processed || publishing || process.env.CLADE_PG_DATABASE==='work_editor';
   if (!reader && !editor) assert.equal(process.env.CLADE_PG_DATABASE,'work_browser');
-  if(publishing)process.env.CLADE_PUBLICATION_READ=require('node:crypto').randomBytes(32).toString('hex');
-  const server=spawn(cli,['serve'],{stdio:['ignore','ignore','pipe'],windowsHide:true,timeout:process.env.CLADE_AGENT_LAB?420000:editor?240000:180000});
+  if(publishing||process.env.CLADE_G5_CONTRACT==='yes')process.env.CLADE_PUBLICATION_READ=require('node:crypto').randomBytes(32).toString('hex');
+  for(const k of ['CLADE_PUBLICATION_VERIFY_PROOF','CLADE_PUBLICATION_REVIEW_PROOF']){
+    if(process.env.CLADE_G5_CONTRACT==='yes'){proofKeys[k]=process.env[k];delete process.env[k];}
+  }
+  const server=spawn(cli,['serve'],{env:{...process.env,...proofKeys},stdio:['ignore','ignore','pipe'],windowsHide:true,timeout:(process.env.CLADE_AGENT_LAB||process.env.CLADE_PG_DATABASE==='work_permits')?420000:editor?240000:180000});
   let browser;
   try {
     const [ready]=await once(createInterface({input:server.stderr}),'line',{signal:AbortSignal.timeout(15000)});
@@ -172,7 +176,12 @@ async function main() {
     if(editor){
       const sign=async()=>{await three('develop');await vote(chair,'develop');};
       if(processed){
-        await require('./processors.cjs')({url,get,apply,sign,project,open,chair,checkpoint});return;
+        await require('./processors.cjs')({url,get,apply,sign,project,open,chair,checkpoint});
+        if(process.env.CLADE_G5_CONTRACT==='yes'){
+          assert.equal(process.env.CLADE_AGENT_LAB,'handoff');
+          await require('./service-local.cjs')({first,chair,open,get,clickSign,checkpoint});
+        }
+        return;
       }
       if(publishing){
         await require('./publication.cjs')({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,three,clickSign,vote,challenge});
@@ -393,4 +402,4 @@ async function main() {
     console.log('PASS: replacement, withdrawal, delayed ceremony, authority expiry, independent historical rollback, account/plan/access revocation');
   } finally {server.kill();await browser?.close();answers.close();process.stdin.destroy();}
 }
-main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate|publication|processors|agent)\.cjs:\d+:\d+/g));process.exitCode=1;});
+main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate|publication|permit|processors|agent)\.cjs:\d+:\d+/g));process.exitCode=1;});

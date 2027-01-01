@@ -315,6 +315,14 @@ async function openWork(key) {
   if (b.publication) {
     cells.push(['托管仓库',b.destination.owner+'/'+b.destination.repo],['封存摘要',b.publication],['目标分支','main']);
     if (b.proposal) cells.push(['提案摘要',t.proposal],['检查 ID',String(b.evidence.check.id)],['复核 ID',String(b.evidence.review.id)]);
+    if (b.merge_slot) cells.push(['申请许可代次',String(b.merge_slot.generation)],['前驱许可',b.merge_slot.predecessor||'首代']);
+    if (c.permit) {
+      const p=c.permit;
+      const facts={unsent:'未发送',possibly_sent:'可能已发送，仅核对',confirmed:'已确认成功',not_applied:'已确认未执行'};
+      const reasons={conflict:'冲突冻结',revoked:'已撤销',expired:'已到期',recheck_required:'发送前须重新核权'};
+      cells.push(['合并事实',facts[p.state]||'需核对'],['许可',p.digest],['发送截止',new Date(p.expires_ms).toISOString()],
+        ['许可状态',reasons[p.reason]||'不可再发送'],['后继许可',p.successor||'无']);
+    }
   }
   if (d) cells.push(['当前制品',d.previous.state==='empty'?'首次部署':d.previous.artifact],['目标制品',d.artifact],['发布目标',d.environment]);
   if (t?.candidate) cells.push(['候选提交',t.candidate.head.value],['差异摘要',t.candidate.diff],['目标',t.branch || t.preview]);
@@ -336,6 +344,7 @@ async function openWork(key) {
         const p=e.toolchain.processors;
         if(b.scope.mode==='local'){
           const m=b.scope.model_permit;
+          if(m.adapter==='clade.agent.v2') root.append(el('p','Codex 离线实验 · 合成回复 · 仅本机回环 · 不保留正文 · 每次最多 '+m.offline.profile.output+' 输出字节 · 总费用上限 0 USD · 无交付资格'));
           if (b.disclosure) root.append(el('h3','本次申请披露的提交与文件'),el('pre',JSON.stringify(b.disclosure,null,2)));
           root.append(el('h3',b.action==='develop'?(m.admission_only?'本地多轮开发 · 禁止外发 · 仅能力预检':'本地多轮开发 · 禁止外发'):'原开发许可 · 仅本地'),el('p',m.provider+' / '+m.model+' · '+b.origin+' · '+m.data_class+' · '+reader.turns+' 轮 · '+p.limits.tests+' 次自测 · 费用上限 0'));
           const detail=el('pre',JSON.stringify({permit:b.scope.model_policy_ref,policy:m,services:b.scope.local_services,budget:b.scope.context_budget},null,2));

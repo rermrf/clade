@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::Sha256;
 
+pub mod v2;
 pub const PROTOCOL: &str = "clade.agent.v1";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,6 +66,21 @@ pub enum Step {
         response: Response,
         output_bytes: usize,
         tag: String,
+    },
+    Dispatch {
+        call_id: EventId,
+        process: String,
+        thread: String,
+        turn: String,
+        raw: String,
+    },
+    Complete {
+        call_id: EventId,
+        wire: String,
+        files: Vec<File>,
+        receipt: Value,
+        item: String,
+        terminal: String,
     },
     Lookup {
         call_id: EventId,

@@ -196,7 +196,12 @@ impl Context<'_, '_> {
                 }
                 Ok(json!({"kind":"test_running","started":self.now()?,"invocation":invocation}))
             }
-            Operation::Observed { observation: o, .. } => {
+            Operation::Observed {
+                observation: o,
+                location,
+                witness,
+                ..
+            } => {
                 let reserved = reserved.ok_or_else(|| invalid("test_denied"))?;
                 let running = running.ok_or_else(|| invalid("test_denied"))?;
                 let end = self.now()?;
@@ -216,8 +221,59 @@ impl Context<'_, '_> {
                 {
                     return refuse("invalid_observation");
                 }
+                let mut diagnostic = json!({"reason":o.reason,"truncated":o.truncated});
+                let codex = l.scope()["model_permit"]["adapter"]
+                    == clade_engine::device::context::agent::v2::PROTOCOL;
+                if codex {
+                    use clade_engine::device::context::agent::{self, v2};
+                    let secret = std::env::var("CLADE_MODEL_RECEIPT_KEY")
+                        .map_err(|_| invalid("invalid_observation"))?;
+                    agent::verify(
+                        secret.as_bytes(),
+                        l.scope()["model_policy_ref"]
+                            .as_str()
+                            .ok_or(Error::CorruptData)?,
+                        &o.invocation,
+                        &json!([v2::PROTOCOL, o, location]),
+                        0,
+                        witness.as_deref().unwrap_or_default(),
+                    )
+                    .map_err(invalid)?;
+                    diagnostic["witness"] = json!(witness);
+                } else if witness.is_some() {
+                    return refuse("invalid_observation");
+                }
+                if let Some(loc) = location {
+                    if !codex
+                        || !loc.valid()
+                        || o.reason != Reason::CompileFailed
+                        || !reserved["files"]
+                            .as_array()
+                            .is_some_and(|v| v.iter().any(|f| f["path"] == loc.path))
+                    {
+                        return refuse("invalid_observation");
+                    }
+                    if self.agent_state(l)?["known_files"]
+                        .as_array()
+                        .is_some_and(|paths| paths.iter().any(|p| p == &loc.path))
+                    {
+                        diagnostic["location"] = json!(loc);
+                    }
+                }
+                if codex {
+                    diagnostic["untrusted"] = json!(true);
+                    diagnostic["log_sha256"] = json!(o.log_sha256);
+                    diagnostic["summary"] = json!(match o.reason {
+                        Reason::CompileFailed if diagnostic["location"]["code"] == "E0308" =>
+                            "Rust type mismatch",
+                        Reason::CompileFailed => "Compilation failed",
+                        Reason::TestFailed => "Protected checks failed after compilation",
+                        Reason::Pass => "All checks passed",
+                        _ => "Execution stopped",
+                    });
+                }
                 Ok(
-                    json!({"kind":"test_observed","observed_ms":end,"observation":o,"advisory":true,"diagnostic":{"reason":o.reason,"truncated":o.truncated}}),
+                    json!({"kind":"test_observed","observed_ms":end,"observation":o,"advisory":true,"diagnostic":diagnostic}),
                 )
             }
             _ => refuse("test_denied"),

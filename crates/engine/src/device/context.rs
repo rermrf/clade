@@ -100,6 +100,8 @@ pub enum Operation {
         model_image: String,
         test_image: String,
         permit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        adapter: Option<String>,
     },
     #[serde(rename = "agent.step")]
     Agent {
@@ -129,6 +131,10 @@ pub enum Operation {
     Observed {
         fence: Fence,
         observation: Box<crate::project::processor::Observation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        location: Option<agent::v2::Location>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        witness: Option<String>,
     },
     #[serde(rename = "candidate.poll")]
     CandidatePoll {

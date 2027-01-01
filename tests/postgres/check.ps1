@@ -3,14 +3,19 @@
 param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$GoImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$RustImage,
-    [switch]$AgentLoop, [switch]$AgentHandoff, [switch]$AgentStops, [switch]$LiveAdmission, [switch]$CladeCheckout, [switch]$Offline,
-    [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker, [switch]$NativeHandoff,
+    [ValidateSet('lost','stop','refused','slow','limited','tool')][string]$CodexFault, [switch]$CodexOffline, [switch]$CodexHandoff, [switch]$AgentLoop, [switch]$AgentHandoff, [switch]$AgentStops, [switch]$LiveAdmission, [switch]$CladeCheckout, [switch]$Offline,
+    [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker, [switch]$NativeHandoff, [switch]$PermitRecovery, [switch]$ServiceContracts,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$PeerImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$EditorImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$ProcessorEditorImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$ProcessorRustImage,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')][string]$Peer)
 if (@($M1,$M2,$M3,$M4,$M5 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
+if ($CodexFault -and !$CodexOffline) {throw 'CodexFault requires CodexOffline'}
+if ($CodexHandoff -and (!$Offline -or !$AgentHandoff -or $CodexOffline -or $ServiceContracts -or ($PeerDocker -and $ProcessorEditorImage -cne 'sha256:ea3a10ef176087c7d1edb1527d2ef5e0096f5e6b0716aba30648d7b4aacbef44'))) {throw 'CodexHandoff requires an isolated AgentHandoff with pinned executor'}
+if ($CodexOffline -and (!$Offline -or !$M3 -or !$AgentHandoff -or !$RustImage -or $PeerDocker -or $ServiceContracts)) { throw 'CodexOffline needs standalone offline local AgentHandoff with RustImage' }
+if ($ServiceContracts -and (!$Offline -or !$M3 -or !$AgentHandoff -or !$RustImage -or $PeerDocker)) {throw 'ServiceContracts requires offline local M3 AgentHandoff and RustImage'}
+if ($PermitRecovery -and (!$Offline -or !$M3 -or $NativeHandoff -or $GoImage -or $RustImage -or $AgentLoop -or $AgentHandoff -or $ContextIndex)) { throw 'PermitRecovery requires standalone offline M3' }
 if ($EditorImage -and !$PeerDocker) { throw 'EditorImage requires -PeerDocker' }
 if ($PeerImage -and !$PeerDocker) { throw 'PeerImage requires -PeerDocker' }
 if (($ProcessorEditorImage -or $ProcessorRustImage) -and (!$PeerDocker -or !$ProcessorEditorImage -or !$ProcessorRustImage)) {
@@ -71,7 +76,8 @@ if ($M4) {
     $settings.CLADE_M4_HANDOFF = if ($Handoff) { 'yes' } else { '' }
 }
 if ($M3) {
-    $settings.CLADE_AGENT_LAB = if($AgentHandoff){'handoff'} elseif($AgentStops){'stops'} elseif ($LiveAdmission){'admission'} elseif($AgentLoop){'loop'} else {''}
+    $settings.CLADE_G5_CONTRACT = if($ServiceContracts){'yes'}else{''}
+    $settings.CLADE_AGENT_LAB = if($CodexFault){"codex-$CodexFault"} elseif($CodexHandoff){'codex-pair'} elseif($CodexOffline){'codex'} elseif($AgentHandoff){'handoff'} elseif($AgentStops){'stops'} elseif ($LiveAdmission){'admission'} elseif($AgentLoop){'loop'} else {''}
     $settings.CLADE_G2_PROCESSORS = if ($CladeCheckout) {'clade'} elseif ($GoImage) { 'go' } elseif ($RustImage) { 'rust' } else { '' }
     $settings.CLADE_RUST_POOL_IMAGE = if ($CladeCheckout) {$RustImage.Substring(7)} else {''}
     $settings.CLADE_M4_HANDOFF = if ($NativeHandoff) { 'yes' } else { '' }
@@ -218,14 +224,14 @@ try {
         if ($LASTEXITCODE) { throw 'Runner build failed' }
         if ($PeerDocker -and $ProcessorRustImage) {
             $env:CLADE_G2_PROCESSORS='peer'
-            if ($AgentHandoff) { $env:CLADE_AGENT_LAB='handoff' }
+            if ($AgentHandoff) { $env:CLADE_AGENT_LAB=if($CodexHandoff){'codex-pair'}else{'handoff'} }
             $env:CLADE_MODEL_IMAGE=$ProcessorEditorImage.Substring(7)
             $env:CLADE_TEST_IMAGE=$ProcessorRustImage.Substring(7)
             $out=@("docker:$peerId" | cargo test --locked --offline --target-dir target/m1-integration -p clade --test postgres_m3 -- work::processors::registered_processing --exact --ignored --nocapture --test-threads=1)
             $status=$LASTEXITCODE
             Write-Output $out
             if ($AgentHandoff) { $env:CLADE_AGENT_LAB='' }
-            $expected=if($AgentHandoff){'PASS: G3 agent handoff docker-peer'}else{'PASS: G2 processor handoff '}
+            $expected=if($CodexHandoff){'PASS: G5.5 handoff docker-peer'}elseif($AgentHandoff){'PASS: G3 agent handoff docker-peer'}else{'PASS: G2 processor handoff '}
             if ($status -or !($out -cmatch $expected) -or !($out -cmatch 'PASS independent H=') -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'G2 handoff evidence missing'}
             $env:CLADE_G2_PROCESSORS=''
             $env:CLADE_MODEL_IMAGE=$settings.CLADE_MODEL_IMAGE
@@ -271,23 +277,31 @@ try {
             $testImage=docker --host $endpoint image inspect $processorImage --format '{{.Id}}'
             if ($LASTEXITCODE -or $testImage -cne $processorImage) { throw 'Missing exact offline processor' }
         }
+        if ($CodexOffline -or $CodexHandoff) {
+            $pinned='sha256:ea3a10ef176087c7d1edb1527d2ef5e0096f5e6b0716aba30648d7b4aacbef44'
+            $modelImage=docker --host $endpoint image inspect $pinned --format '{{.Id}}'
+            if ($LASTEXITCODE -or $modelImage -cne $pinned) {throw 'Missing pinned Codex 0.180.0'}
+        } else {
         docker --context $context build --network=none --pull=false --load -t "clade-editor:$name" $editorPath
         if ($LASTEXITCODE) { throw 'Editor build failed' }
         $builtEditor=$true
         $modelImage=docker --host $endpoint image inspect "clade-editor:$name" --format '{{.Id}}'
         if ($LASTEXITCODE -or $modelImage -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing editor image' }
+        }
         $env:CLADE_MODEL_IMAGE=$modelImage.Substring(7)
         $env:CLADE_TEST_IMAGE=$testImage.Substring(7)
-        cargo build --locked --target-dir target/m1-integration -p clade-runner
+        $integrationTarget = if ($CodexOffline -or $CodexHandoff) { 'target/codex-integration' } else { 'target/m1-integration' }
+        cargo build --locked --target-dir $integrationTarget -p clade-runner
         if ($LASTEXITCODE) { throw 'Reader build failed' }
         if ($processorImage) {
-            $out=@(cargo test --locked --target-dir target/m1-integration --test postgres_m3 -- work::processors::registered_processing --exact --ignored --nocapture --test-threads=1)
+            $out=@(cargo test --locked --target-dir $integrationTarget --test postgres_m3 -- work::processors::registered_processing --exact --ignored --nocapture --test-threads=1)
             $status=$LASTEXITCODE
             Write-Output $out
             $language = if ($CladeCheckout) { 'Clade' } elseif ($RustImage) { 'Rust' } else { 'Go' }
             if ($AgentLoop -or $AgentHandoff) {
-                $expected=if ($AgentHandoff){'PASS: G3 agent handoff local-rehearsal'}elseif($AgentStops){'PASS: G3 budget stop'}elseif($LiveAdmission){'PASS: G3 live admission, no inference'}else{"PASS: G3 sealed $language "}
-                if ($status -or !($out -cmatch $expected) -or (!$LiveAdmission -and !$AgentStops -and !($out -cmatch 'PASS independent H=')) -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'Agent evidence missing'}
+                if ($ServiceContracts -and !($out -cmatch 'PASS: G5 signed Local continuation')) {throw 'Missing service evidence'}
+                $expected=if($CodexFault){"PASS: G5.5 fault codex-$CodexFault"}elseif ($CodexHandoff){'PASS: G5.5 handoff local-rehearsal'}elseif ($CodexOffline){'PASS: G5.5 offline sealed'}elseif ($AgentHandoff){'PASS: G3 agent handoff local-rehearsal'}elseif($AgentStops){'PASS: G3 budget stop'}elseif($LiveAdmission){'PASS: G3 live admission, no inference'}else{"PASS: G3 sealed $language "}
+                if ($status -or !($out -cmatch $expected) -or (!$LiveAdmission -and !$AgentStops -and !$CodexFault -and !($out -cmatch 'PASS independent H=')) -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'Agent evidence missing'}
                 return
             }
             if ($status -or !($out -cmatch "PASS: G2 isolated $language ") -or !($out -cmatch 'PASS independent H=') -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'Processor evidence missing'}
@@ -295,6 +309,11 @@ try {
         }
         if ($NativeHandoff) {
             Invoke-NativeHandoff 'local'
+            return
+        }
+        if ($PermitRecovery) {
+            cargo test --locked --offline --features delivery-lab --target-dir target/m1-integration --test postgres_m3 -- permit_recovery --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE) {throw 'Permit recovery failed'}
             return
         }
         cargo test --locked --target-dir target/m1-integration --test postgres_m3 -- --ignored --nocapture --test-threads=1

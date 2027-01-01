@@ -2,6 +2,28 @@
 use super::{GitOid, SAFE_INTEGER, Validation, digest};
 use crate::{EventId, delivery::sha256, fixed::valid_path, workflow::Role};
 use serde::{Deserialize, Serialize};
+/// Physical PR exclusion is deliberately stronger than a workspace-local card key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MergeKey {
+    provider: &'static str,
+    repository_id: i64,
+    number: i64,
+    head: GitOid,
+}
+
+impl MergeKey {
+    pub fn github(repository_id: i64, number: i64, head: GitOid) -> Validation<Self> {
+        if repository_id <= 0 || number <= 0 || !head.valid() {
+            return Err("target_mismatch");
+        }
+        Ok(Self {
+            provider: "github",
+            repository_id,
+            number,
+            head,
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

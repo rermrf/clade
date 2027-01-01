@@ -269,10 +269,7 @@ impl Context<'_, '_> {
     }
 
     pub fn now(&mut self) -> Result<u64> {
-        let row = self.tx.query_one(
-            "SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint",
-            &[],
-        )?;
+        let row = self.tx.query_one("SELECT clade.now_ms()", &[])?;
         u64::try_from(row.get::<_, i64>(0)).map_err(|_| Error::CorruptData)
     }
 

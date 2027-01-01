@@ -28,6 +28,13 @@ impl Binding {
         require(
             self.repository_id == id
                 && id > 0
+                && self.merge_actor.is_some() == self.merge_proof.is_some()
+                && self.merge_actor.is_none_or(|id| {
+                    id > 0 && ![self.author_id, self.reviewer_id, self.check_app].contains(&id)
+                })
+                && self.merge_proof.as_ref().is_none_or(|key| {
+                    self.gateway == "loopback" && sha256(key) && !keys.contains(&key)
+                })
                 && self.installation > 0
                 && self.reviewer_id != self.author_id
                 && self.reviewer_id > 0

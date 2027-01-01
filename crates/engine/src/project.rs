@@ -16,6 +16,7 @@ mod canonical;
 mod evidence;
 pub mod processor;
 mod profile;
+pub mod service;
 
 pub use acceptance::*;
 pub use approval::*;

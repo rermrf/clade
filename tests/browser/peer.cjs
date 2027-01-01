@@ -71,7 +71,7 @@ async function main() {
     try {
       let body='';
       req.setEncoding('utf8');
-      for await(const part of req){body+=part;if(body.length>16384)throw Error('size');}
+      for await(const part of req){body+=part;if(body.length>(editor?.codex?32768:16384))throw Error('size');}
       const request=JSON.parse(body);
       const seq=++serial;
       replies.set(seq,res);
@@ -107,6 +107,7 @@ async function main() {
           assert.ok(item.Mounts.every(m=>(m.Type==='bind' && m.Destination==='/work' && !m.RW) ||
             (m.Type==='tmpfs' && m.Destination==='/tmp')));
           live={instance,id,image:item.Image};
+          if(editor.codex)live.checkout=item.Mounts.some(m=>m.Type==='bind');
         }
       }
       send({kind:'request',seq,request,image,live});
@@ -121,7 +122,8 @@ async function main() {
     send({kind:'ready',version:1,base,head,host:hash(os.hostname().toLowerCase()),copy:hash(repo),
       engine:checkEngine?hash(engine):undefined,platform:process.platform});
     timer=setTimeout(()=>lines.close(),150000);
-    for await(const line of lines) {
+    const commands=lines[Symbol.asyncIterator]();
+    for await(const line of commands) {
       const msg=JSON.parse(line);
       if(msg.kind==='reply') {
         if(!replies.has(msg.seq))throw Error('orphan reply');
@@ -172,6 +174,11 @@ async function main() {
               assert.equal(native,'sha1');
               assert.match(msg.agent.permit,/^[a-f0-9]{64}$/);
               assert.match(msg.agent.key,/^[a-f0-9]{64}$/);
+              if(msg.agent.adapter){
+                assert.equal(msg.agent.adapter,'clade.agent.v2');
+                env.CLADE_AGENT_ADAPTER=msg.agent.adapter;
+                editor.codex=true;
+              }
               env.CLADE_MODEL_PERMIT=msg.agent.permit;
               env.CLADE_MODEL_RECEIPT_KEY=msg.agent.key;
               args[0]='agent-once';
@@ -180,6 +187,13 @@ async function main() {
             env.CLADE_PROCESSORS_DIGEST=msg.processors;
             env.CLADE_SOURCE_REQUESTS=JSON.stringify([{index:0,offset:0,limit:7}]);
           }
+        }
+        // Hold both fully prepared test peers before starting their HTTP clocks.
+        if(msg.kind==='edit'&&editor.codex&&msg.barrier===true){
+          send({kind:'prepared'});
+          const start=await commands.next();
+          assert.ok(!start.done);
+          assert.deepEqual(JSON.parse(start.value),{kind:'start-codex'});
         }
         const child=running=spawn(agent,args,{env:context?{...clean,CLADE_DEVICE_PORT:env.CLADE_DEVICE_PORT,CLADE_DEVICE_TOKEN:token}:env,windowsHide:true,stdio:['ignore','pipe','pipe']});
         let stdout='',stderr='';

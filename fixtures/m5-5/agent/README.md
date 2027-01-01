@@ -1,5 +1,9 @@
 # 本地多轮开发与隔离预验收
 
+下文的单帧进程与许可格式适用于 G3 的 `clade.agent.v1`。另见 [G5.5 离线实验](../README.md#codex-offline)。该分支显式选择 `CLADE_AGENT_ADAPTER=clade.agent.v2`，限 `fixture` 的 Rust 工作单。登记的 `offline` 包含固定 profile、回环端口和代理密钥指纹，许可摘要域改为 `digest_version("codex_permit", permit, 2)`。控制端另从许可目录读取 `proxy-<model_policy_ref>.key`，只与独立合成对端共享，和宿主见证、只读复核、独立验证分钥。不得交给设备或放入镜像。旧许可不提供新版能力。
+
+真实推理的认证、披露、计量和独立授权条件见 [G5.5-A6 准入清单](../../../docs/changes/clade-m5-5/a6-readiness.md)。这些设备参数只用于已批准的本地执行。不可注入个人账户、API 密钥或替换提供方 URL 开通 A6。
+
 `clade.device.v3` 下的 `agent.poll` 和 `agent.step` 仅处理显式签署的多轮开发包。原始录制、单轮、Node 与 v2 继续使用原入口。这里的 [editor](editor) 是**合成协议对端**。它根据收到的知识、源码、净草稿、实际诊断分类和补丁页选择预设动作。它不调用 Codex，不生成真实推理资格。详见[规格](../../../docs/changes/clade-m5-5/spec.md#g3)和[验收结果](../../../docs/changes/clade-m5-5/plan.md#g3-record)。
 
 ## 登记和权限

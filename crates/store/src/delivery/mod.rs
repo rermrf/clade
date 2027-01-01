@@ -501,6 +501,9 @@ impl Context<'_, '_> {
                LEFT JOIN clade.delivery_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
                UNION ALL SELECT i.intent,i.request->>'order',i.action,i.reference FROM clade.publication_intents i
                LEFT JOIN clade.publication_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
+               UNION ALL SELECT p.intent,w.work_order,'merge',p.reference FROM clade.permit_status p
+               JOIN clade.work_orders w ON w.workspace=p.workspace AND w.digest=p.approval
+               WHERE p.workspace=$1 AND p.intent IS NOT NULL AND (p.state='possibly_sent' OR p.frozen)
              ) active WHERE intent>$2 ORDER BY intent LIMIT 101",
             &[
                 &self.workspace.as_str(),
@@ -516,7 +519,14 @@ impl Context<'_, '_> {
                 entry
             })
             .collect::<Vec<_>>();
-        Ok(json!({"items":items,"more":rows.len()>100}))
+        let mut result = json!({"items":items,"more":rows.len()>100});
+        if let Some(row) = self.tx.query_opt(
+            "SELECT reason FROM clade.merge_quarantine WHERE workspace=$1",
+            &[&self.workspace.as_str()],
+        )? {
+            result["merge_quarantine"] = json!(row.get::<_, &str>(0));
+        }
+        Ok(result)
     }
 
     fn pending(&mut self, i: &Intent) -> Result<bool> {

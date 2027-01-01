@@ -9,7 +9,7 @@ module.exports=async({url,sign,get,apply,project,open,chair,checkpoint})=>{
   const capFile='fixtures/m5-5/processors/cap.json',capability=fixture('m5-5/processors/cap');
   const token=run(['device-add','reader-a',capFile]).token;
   const peer=process.argv.includes('--docker-peer');
-  const second=(peer||process.env.CLADE_AGENT_LAB==='handoff')?run(['device-add','reader-b',capFile]).token:undefined;
+  const second=(peer||['handoff','codex-pair'].includes(process.env.CLADE_AGENT_LAB))?run(['device-add','reader-b',capFile]).token:undefined;
   const port=new URL(url).port;
   async function send(command,id=randomUUID()){
     const res=await fetch('http://127.0.0.1:'+port+'/device',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify({schema:'clade.device.v3',id,command}),signal:AbortSignal.timeout(12000)});

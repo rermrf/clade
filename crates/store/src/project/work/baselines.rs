@@ -523,6 +523,12 @@ impl Context<'_, '_> {
     fn freeze(&mut self) -> Result<Value> {
         let ws = self.workspace.as_str();
         let generation:i64=self.tx.query_one("UPDATE clade.snapshot_gate SET generation=generation+1,frozen=true WHERE workspace=$1 RETURNING generation",&[&ws])?.get(0);
+        // Restoring a lower watermark can lose an entire dispatch. The copy
+        // cannot establish negative evidence from its own rows.
+        self.tx.execute("INSERT INTO clade.merge_quarantine SELECT $1,'restored_copy' FROM clade.snapshot_gate g
+          WHERE g.workspace=$1 AND NOT EXISTS(SELECT FROM pg_database d WHERE d.oid=g.database_oid AND d.datname=g.database_name AND d.datname=current_database())
+          AND EXISTS(SELECT FROM clade.publication_bindings WHERE workspace=$1) ON CONFLICT DO NOTHING",&[&ws])?;
+        self.freeze_permits()?;
         // No restored execution or browser session becomes active on resume.
         self.tx.execute(
             "UPDATE clade.workspaces SET access_epoch=access_epoch+1 WHERE workspace=$1",
@@ -546,6 +552,8 @@ impl Context<'_, '_> {
         let ws = self.workspace.as_str();
         if !sha256(proof) || self.tx.query_opt("SELECT FROM clade.snapshot_gate WHERE workspace=$1 AND generation=$2 AND frozen",&[&ws,&generation])?.is_none(){return refuse("recovery_required");}
         let mut result = self.verify_roots()?;
+        if self.tx.query_opt("SELECT FROM clade.permit_status WHERE workspace=$1 AND (state='possibly_sent' OR frozen)
+            UNION ALL SELECT FROM clade.merge_quarantine WHERE workspace=$1 LIMIT 1",&[&ws])?.is_some(){return refuse("possibly_sent");}
         if self.tx.query_opt("SELECT FROM clade.publication_intents i LEFT JOIN clade.publication_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
             UNION ALL SELECT FROM clade.delivery_dispatches d LEFT JOIN clade.delivery_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL LIMIT 1",&[&ws])?.is_some(){return refuse("possibly_sent");}
         self.tx.execute("UPDATE clade.snapshot_gate SET frozen=false,database_name=current_database(),database_oid=(SELECT oid FROM pg_database WHERE datname=current_database()) WHERE workspace=$1",&[&ws])?;

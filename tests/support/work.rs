@@ -59,6 +59,7 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_permits"
                 | "work_renew"
                 | "work_reconcile"
                 | "work_elapsed"
@@ -72,6 +73,7 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_permits"
                 | "work_renew"
                 | "work_reconcile"
                 | "work_elapsed"
@@ -87,7 +89,7 @@ impl Lab {
             registry,
             proposal: Value::Null,
         };
-        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 12);
+        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 13);
         for doc in [
             include_str!("../../fixtures/m5-5/idea.json"),
             include_str!("../../fixtures/m5-5/design.json"),
@@ -116,6 +118,7 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_permits"
                 | "work_renew"
                 | "work_reconcile"
                 | "work_elapsed"
@@ -570,13 +573,17 @@ impl Lab {
         self.drive_browser(peer, None);
     }
     fn drive_browser(&mut self, peer: Option<&str>, source: Option<&std::path::Path>) {
-        self.drive_agent(peer, source, None)
+        self.drive_agent(peer, source, None, None, |_, _| {
+            panic!("unexpected continuation")
+        })
     }
     fn drive_agent(
         &mut self,
         peer: Option<&str>,
         source: Option<&std::path::Path>,
         permit: Option<(&std::path::Path, &str)>,
+        proofs: Option<Value>,
+        mut continuation: impl FnMut(&mut Self, &str),
     ) {
         use std::io::{BufRead, BufReader};
         let mut node = self.command("node");
@@ -602,10 +609,21 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_permits"
                 | "work_renew"
                 | "work_reconcile"
                 | "work_elapsed"
         ) {
+            node.env("CLADE_PUBLICATION_ROOT", cache.path());
+        }
+        if let Some(keys) = proofs {
+            assert!(self.name == "work_processors" && peer == Some("local"));
+            for role in ["REVIEW_PROOF", "VERIFY_PROOF"] {
+                node.env(
+                    format!("CLADE_PUBLICATION_{role}"),
+                    keys[role].as_str().unwrap(),
+                );
+            }
             node.env("CLADE_PUBLICATION_ROOT", cache.path());
         }
         node.arg("tests/browser/work.cjs");
@@ -643,9 +661,23 @@ impl Lab {
                 println!("{line}");
                 continue;
             };
+            if key.starts_with("permit-") {
+                assert_eq!(self.name, "work_permits");
+                publication::permit_checkpoint(self, key);
+                writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
+                continue;
+            }
             if key == "agent-backup" {
                 assert!(self.name == "work_processors" && permit.is_some());
                 native::agent_backup(self);
+                writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
+                continue;
+            }
+            if let Some(mapping) = key.strip_prefix("service-local ") {
+                assert!(
+                    self.name == "work_processors" && permit.is_some() && peer == Some("local")
+                );
+                continuation(self, mapping);
                 writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
                 continue;
             }
@@ -662,6 +694,7 @@ impl Lab {
                         | "work_frozen"
                         | "work_missing"
                         | "work_publish"
+                        | "work_permits"
                         | "work_renew"
                         | "work_reconcile"
                         | "work_elapsed"
@@ -725,6 +758,7 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_permits"
                 | "work_renew"
                 | "work_reconcile"
                 | "work_elapsed"

@@ -5,11 +5,31 @@ use clade_engine::project::{
     processor::{Budget, ProcessorRef, Range, Recipe, Role, Suite},
 };
 use std::path::Path;
+fn codex_fault() -> Option<String> {
+    std::env::var("CLADE_AGENT_LAB").ok().filter(|s| {
+        matches!(
+            s.as_str(),
+            "codex-lost"
+                | "codex-stop"
+                | "codex-refused"
+                | "codex-slow"
+                | "codex-limited"
+                | "codex-tool"
+        )
+    })
+}
+fn codex_pair() -> bool {
+    codex_fault().is_some() || std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("codex-pair")
+}
+fn codex() -> bool {
+    codex_pair() || std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("codex")
+}
 fn agent_mode() -> bool {
-    matches!(
-        std::env::var("CLADE_AGENT_LAB").as_deref(),
-        Ok("loop" | "admission" | "handoff" | "stops")
-    )
+    codex_fault().is_some()
+        || matches!(
+            std::env::var("CLADE_AGENT_LAB").as_deref(),
+            Ok("codex-pair" | "codex" | "loop" | "admission" | "handoff" | "stops")
+        )
 }
 fn stops() -> bool {
     std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("stops")
@@ -52,7 +72,7 @@ impl Config {
         cap["handlers"] = json!(handlers);
         cap["environments"] = json!([]);
         cap["read_rules"] = json!(self.read);
-        cap["write_rules"]=json!(self.writes.iter().map(|p|json!({"path":p,"ops":[if p=="src/banner.rs" || p=="src/doctor.rs" || p==PATHS[1] || p==RUST_PATHS[1] {"add"}else{"modify"}]})).collect::<Vec<_>>());
+        cap["write_rules"]=json!(self.writes.iter().map(|p|json!({"path":p,"ops":[if p=="src/normalize.rs" || p=="src/banner.rs" || p=="src/doctor.rs" || p==PATHS[1] || p==RUST_PATHS[1] {"add"}else{"modify"}]})).collect::<Vec<_>>());
         cap["budgets"] = json!({"attempts":2,"seconds":120,"files":8,"bytes":262144});
         if matches!(
             self.suite.test.recipe,
@@ -60,7 +80,7 @@ impl Config {
         ) {
             cap["targets"][0]["output_kind"] = json!("rust");
         }
-        if handoff() {
+        if handoff() || codex() {
             cap["budgets"]["seconds"] = json!(180);
         }
         if test.recipe.pooled() {
@@ -134,7 +154,40 @@ fn sample(dir: &Path, name: &str, rust: bool) -> String {
         "READ-ME\nMODEL-UNREQUESTED",
     )
     .unwrap();
-    if rust {
+    if codex() && !codex_pair() {
+        let files = parse(include_str!(
+            "../../../fixtures/m5-5/processors/catalog.json"
+        ));
+        for path in ["Cargo.toml", "Cargo.lock"] {
+            std::fs::write(
+                dir.join(path),
+                files[path]
+                    .as_str()
+                    .unwrap()
+                    .replace("src/catalog/lib.rs", "src/lib.rs"),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            dir.join("src/lib.rs"),
+            "pub mod types;\n#[cfg(test)] mod protected;\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("src/types.rs"), "pub type Shelf = String;\n").unwrap();
+        std::fs::write(
+            dir.join("src/protected.rs"),
+            r#"#[test]
+fn shelf_rules() {
+    assert_eq!(super::batch(&["a"," B "]), ["A","B"], "PRIVATE-COMPILE");
+    assert_eq!(super::batch(&["  c-02 ", "D42"]), ["C-02","D42"]);
+    assert!(super::batch(&[]).is_empty());
+    assert!(std::env::var_os("CLADE_DEVICE_TOKEN").is_none());
+    assert!(!std::path::Path::new("/var/run/docker.sock").exists());
+}
+"#,
+        )
+        .unwrap();
+    } else if rust {
         rust_files(dir, name);
     } else {
         go_files(dir, name);
@@ -303,6 +356,22 @@ fn exercise(name: &'static str) {
             vec![],
             vec!["Cargo.lock", "Cargo.toml"],
         )
+    } else if codex() && !codex_pair() {
+        (
+            sample(dir, name, true),
+            Recipe::RustWorkspace,
+            strings(&["src/lib.rs", "src/normalize.rs"]),
+            strings(&[
+                "Cargo.lock",
+                "Cargo.toml",
+                "src/lib.rs",
+                "src/normalize.rs",
+                "src/protected.rs",
+                "src/types.rs",
+            ]),
+            vec![],
+            vec!["Cargo.lock", "Cargo.toml"],
+        )
     } else if is_sample && rust {
         (
             sample(dir, name, true),
@@ -382,18 +451,26 @@ fn exercise(name: &'static str) {
         compile,
         required_code,
         limits: Budget {
-            window: if pooled { 65536 } else { 32768 },
+            window: if pooled || codex() { 65536 } else { 32768 },
             output: if pooled { 24576 } else { 16384 },
             total_output: if agent_mode() { 196608 } else { 65536 },
-            tests: if agent_mode() && !stops() { 4 } else { 2 },
+            tests: if codex() {
+                3
+            } else if agent_mode() && !stops() {
+                4
+            } else {
+                2
+            },
             actions: 64,
             fee_micros: 0,
-            step_ms: 18000,
+            step_ms: if codex() { 9000 } else { 18000 },
             log_bytes: if pooled { 524288 } else { 65536 },
         },
     };
     let mut read = writes.clone();
-    if is_sample {
+    if codex() && !codex_pair() {
+        read.push("src/types.rs".into());
+    } else if is_sample {
         read.insert(0, "src/catalog/read.md".to_owned());
     }
     let mut design = writes.clone();
@@ -418,7 +495,23 @@ fn exercise(name: &'static str) {
     a["reader"]["capability"] = parse(include_str!("../../../fixtures/m5-5/processors/cap.json"));
     a["reads"] = json!(if is_sample { 16 } else { 12 });
     let permit_dir = tempfile::tempdir().unwrap();
-    let services = agent_mode().then(|| checker(true));
+    let mut services = agent_mode().then(|| checker(true));
+    let mut proxy = codex().then(|| {
+        use std::io::{BufRead, BufReader};
+        let mut child = clean_command("node")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/offline-codex.cjs"))
+            .args(codex_fault())
+            .current_dir(permit_dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        (child, parse(&line))
+    });
     let mut secret = String::new();
     if let Some((_, _, settings, binding)) = &services {
         if pooled {
@@ -449,6 +542,15 @@ fn exercise(name: &'static str) {
          "destination":"isolated-stdio","region":"local","retention":"none","meter":"bytes/v1","outbound":false,
          "fee_micros":0,"admission_only":live(),"expires_ms":expires,"receipt_key":hash(secret.as_bytes()),"max_calls":8,"adapter":"clade.agent.v1"});
         a["model_permit"] = permit;
+        if codex() {
+            let settings = &proxy.as_ref().unwrap().1;
+            let p = &mut a["model_permit"];
+            p["adapter"] = json!("clade.agent.v2");
+            p["model"] = json!("clade-local");
+            p["destination"] = json!("loopback");
+            p["meter"] = json!("offline-bytes/v2");
+            p["offline"] = json!({"profile":clade_engine::device::context::agent::v2::contract(codex_pair()),"port":settings["port"],"proxy_key":hash(settings["proxy"].as_str().unwrap().as_bytes())});
+        }
         a["local_services"]["assertions"] = json!({});
         if pooled {
             let mut original = git(dir, &["cat-file", "blob", &format!("{AUDIT}:tests/cli.rs")]);
@@ -478,6 +580,13 @@ fn exercise(name: &'static str) {
         let row=lab.db.query_one("SELECT digest,bundle FROM clade.work_orders WHERE work_order='work-1' AND action='develop'",&[]).unwrap();
         let bundle: Value = row.get(1);
         let policy = bundle["scope"]["model_policy_ref"].as_str().unwrap();
+        if codex() {
+            std::fs::write(
+                permit_dir.path().join(format!("proxy-{policy}.key")),
+                proxy.as_ref().unwrap().1["proxy"].as_str().unwrap(),
+            )
+            .unwrap();
+        }
         let approved = json!({"permit":bundle["scope"]["model_permit"],"scope_digest":bundle["scope_digest"],"development":row.get::<_,&str>(0)});
         std::fs::write(
             permit_dir.path().join(format!("{policy}.json")),
@@ -491,17 +600,75 @@ fn exercise(name: &'static str) {
         std::io::stdin().read_line(&mut selection).unwrap();
         assert!(selection.starts_with("docker:"));
         Some(selection.trim())
-    } else if handoff() {
+    } else if handoff() || codex_pair() {
         Some("local")
     } else {
         None
     };
+    let contracts = std::env::var("CLADE_G5_CONTRACT").as_deref() == Ok("yes");
+    let mut proof = None;
     if agent_mode() {
-        lab.drive_agent(peer, Some(dir), Some((permit_dir.path(), &secret)));
+        lab.drive_agent(
+            peer,
+            Some(dir),
+            Some((permit_dir.path(), &secret)),
+            contracts.then(|| services.as_ref().unwrap().2["keys"].clone()),
+            |lab, mapping| {
+                assert!(contracts && handoff());
+                let mut checker = services.take().unwrap();
+                let mapping = parse(mapping);
+                checker.3["local_port"] = mapping["port"].clone();
+                checker.3["read_key"] = mapping["fingerprint"].clone();
+                proof = Some(independent(lab, checker));
+            },
+        );
     } else {
         lab.drive_browser(peer, Some(dir));
     }
-    if live() || stops() {
+    if let Some((child, _)) = &mut proxy {
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+        let count_files = |prefix: &str| {
+            std::fs::read_dir(permit_dir.path())
+                .unwrap()
+                .filter(|f| {
+                    f.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(prefix)
+                })
+                .count()
+        };
+        let sends = count_files("received-");
+        let fault = codex_fault();
+        assert_eq!(
+            sends,
+            match fault.as_deref() {
+                Some("codex-refused") => 0,
+                Some(_) => 1,
+                None if codex_pair() => 6,
+                None => 8,
+            }
+        );
+        let completed = if fault.as_deref() == Some("codex-limited") {
+            0
+        } else {
+            sends
+        };
+        assert_eq!(count_files("observed-"), completed);
+        let settled = if matches!(
+            fault.as_deref(),
+            Some("codex-lost" | "codex-slow" | "codex-limited")
+        ) {
+            0
+        } else {
+            sends
+        };
+        assert_eq!(settled as i64,lab.db.query_one("SELECT count(*) FROM clade.context_requests WHERE result->>'kind'='codex_observed'",&[]).unwrap().get::<_,i64>(0));
+        println!("PASS: {sends} authenticated synthetic requests, 0 external, 0 paid");
+    }
+    if live() || stops() || codex_fault().is_some() {
         assert_eq!(lab.count("change_sets"), 0);
         assert_eq!(lab.count("publication_intents"), 0);
         assert_eq!(lab.count("publication_bindings"), 0);
@@ -510,7 +677,10 @@ fn exercise(name: &'static str) {
         assert!(child.wait().unwrap().success());
         return;
     }
-    if name == "work_processors" {
+    if contracts {
+        assert!(services.is_none());
+        service_case::continue_signed(&mut lab, proof.unwrap());
+    } else if name == "work_processors" {
         independent(&mut lab, services.unwrap_or_else(|| checker(false)));
     }
     assert_eq!(
@@ -519,6 +689,8 @@ fn exercise(name: &'static str) {
     );
     assert!(lab.db.query_one("SELECT NOT EXISTS(SELECT FROM clade.context_requests WHERE result::text LIKE '%PRIVATE-COMPILE%' OR result::text LIKE '%MODEL-UNREQUESTED%')",&[]).unwrap().get::<_,bool>(0));
 }
+#[path = "service_case.rs"]
+mod service_case;
 #[test]
 #[ignore = "disposable PostgreSQL, local history & Chrome: check.ps1 -M3"]
 fn registered_processing() {
@@ -548,7 +720,13 @@ fn checker(local: bool) -> Checker {
     let cache = tempfile::tempdir().unwrap();
     let mut checker = clean_command("node")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/processor-checker.cjs"))
-        .args(if local { vec!["--local"] } else { vec![] })
+        .args(if codex() {
+            vec!["--local", "--codex"]
+        } else if local {
+            vec!["--local"]
+        } else {
+            vec![]
+        })
         .current_dir(cache.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -585,7 +763,7 @@ fn checker(local: bool) -> Checker {
     }
     (cache, checker, config, binding)
 }
-fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) {
+fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) -> Vec<u8> {
     use clade_engine::project::{
         AcceptanceSpec, GitOid, ProjectProfile, Record, Registry, candidate::EditPlan,
         processor::Reason,
@@ -892,7 +1070,7 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) {
         assert_eq!(status["mode"], "local");
         assert_eq!(status["outbound"], false);
         println!("PASS: G3 Local independent receipts, zero hosted bindings and writes");
-        if plan.base.value.as_str() != AUDIT {
+        if !codex() && plan.base.value.as_str() != AUDIT {
             let mut mapped = binding.clone();
             mapped["source_ref"] = if handoff() {
                 json!(plan.snapshot.as_ref().unwrap().source_ref)
@@ -946,4 +1124,5 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) {
         head.value.as_str(),
         result.input_manifest_digest
     );
+    raw
 }

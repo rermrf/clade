@@ -21,6 +21,8 @@ const digest=(k,v)=>sha(bytes(k,v));
 const secret=role=>process.env['CLADE_PUBLICATION_'+role];
 const reviews=new Map(),verified=new Map();
 const results=new Map(),calls={};let fault='',branch,pr,check,review;
+let offset=0,release,attempts=0;
+const nowMs=()=>Date.now()+offset;
 const common={repository_id:701,installation:702};
 const gitOid=value=>({algorithm:format,value});
 const zero='0'.repeat(format==='sha1'?40:64);
@@ -97,7 +99,7 @@ function runCheck(r,role){
     reviews.set(r.reference,digest('review',{blocking:observations.some(o=>o.decision==='blocked'),reviewer:review.body.principal,session:r.intent,observations,proof:digest('review_proof',review)}));
     return review;
   }
-  const now=Date.now(),log='independent:'+JSON.stringify(observations)+':'+r.head.value;
+  const now=nowMs(),log='independent:'+JSON.stringify(observations)+':'+r.head.value;
   const rule=r.spec.criteria[0];assert.equal(rule.check.id,'exact-title');
   const result={criterion_id:rule.id,check_ref:rule.check,result_schema_ref:rule.result_schema_ref,actual:{kind:'exit',value:0},exit:0,verdict:'pass',log_ref:'execution',log_sha256:sha(log),elapsed_ms:now-r.started_ms};
   if(native){
@@ -110,7 +112,7 @@ function runCheck(r,role){
     assert.deepEqual(r.inputs.previous_evidence,r.action==='ci'?[verified.get(r.reference)]:[]);
     assert.ok(r.inputs.materials.every(s=>/^[a-f0-9]{64}$/.test(s)));
   }
-  const evidence={kind:'evidence',schema:native?2:1,workspace:'library',repo_id:'local-books',origin:'fixture',rev:1,id:r.intent,body:{...r.inputs,issuer:r.issuer,started_ms:r.started_ms,finished_ms:now,valid_until_ms:Math.min(now+(fault==='short-proof'?500:300000),r.expires_ms),results:[result]}};
+  const evidence={kind:'evidence',schema:native?2:1,workspace:'library',repo_id:'local-books',origin:'fixture',rev:1,id:r.intent,body:{...r.inputs,issuer:r.issuer,started_ms:r.started_ms,finished_ms:now,valid_until_ms:Math.min(now+(fault==='short-proof'?500:process.env.CLADE_LONG_PROOF==='yes'?3200000:300000),r.expires_ms),results:[result]}};
   const statement=digest('evidence',evidence);
   evidence.body.attestation_ref=r.intent;
   const check_id=706+(r.proposal?.serial||1);
@@ -122,7 +124,7 @@ function runCheck(r,role){
 function write(op,body,role){
   const r=body.request;assert.equal(op,r.action);assert.deepEqual(r.base,base);
   assert.equal(bare('rev-parse','refs/heads/main'),base.value);
-  assert.ok(Date.now()<r.expires_ms);assert.equal(results.has(r.intent),false);
+  assert.ok(nowMs()<r.expires_ms);assert.equal(results.has(r.intent),false);
   let result;
   if(op==='publish_ref'){
     assert.match(r.branch,/^clade\/[a-f0-9]{64}$/);
@@ -138,7 +140,7 @@ function write(op,body,role){
     result={head:r.head,branch:r.branch,base,intent:r.intent,number:42};
     pr={...result,target:'main',head_repo:701,base_repo:701,user:703,body:r.pr,open:true,draft:false,mergeable:true,files,changed_files:files.length,complete:true};
   }else result=runCheck(r,role);
-  const reply={...common,result,applied_ms:Date.now(),intent:r.intent,action:op,request_digest:digest('publication_request',r)};
+  const reply={...common,result,applied_ms:nowMs(),intent:r.intent,action:op,request_digest:digest('publication_request',r)};
   results.set(r.intent,reply);return reply;
 }
 function currentCheck(){
@@ -164,6 +166,8 @@ function snapshot(){
   return state;
 }
 const server=http.createServer(async(req,res)=>{
+  // Count before routing and authentication so even a rejected write counts.
+  if(process.env.CLADE_LONG_PROOF==='yes' && req.method!=='GET')attempts++;
   try{
     const path=req.url.slice('/v1/installations/702/repositories/701/'.length);
     assert.ok(req.url.startsWith('/v1/installations/702/repositories/701/'));
@@ -172,7 +176,11 @@ const server=http.createServer(async(req,res)=>{
     if(!role||req.headers.authorization!=='Bearer '+secret(role))return res.writeHead(403).end();
     const send=(code,body)=>res.writeHead(code,{'content-type':'application/json','connection':'close'}).end(JSON.stringify(body));
     if(req.method==='GET'){
-      if(path.startsWith('snapshot/')){assert.ok(path.endsWith('?state=all'));return send(200,snapshot());}
+      if(path.startsWith('snapshot/')){assert.ok(path.endsWith('?state=all'));const state=snapshot();
+        if(fault==='hold-snapshot'&&!verifying){
+          fault='';await new Promise(resolve=>{release=resolve;process.send({holding:true});});
+        }
+        return send(200,state);}
       const receipt=results.get(path.slice('receipts/'.length));if(!receipt)return res.writeHead(404).end();
       if(receipt.action==='review' && ['self-review','no-log','bad-mac'].includes(fault)){
         const body=structuredClone(receipt.result.body);
@@ -182,7 +190,7 @@ const server=http.createServer(async(req,res)=>{
         if(fault==='bad-mac')result.mac=zero;
         return send(200,{...receipt,result});
       }
-      if(fault==='future')return send(200,{...receipt,applied_ms:Date.now()+60000});
+      if(fault==='future')return send(200,{...receipt,applied_ms:nowMs()+60000});
       return send(200,receipt);
     }
     assert.equal(req.method,'POST');calls[path]=(calls[path]||0)+1;
@@ -194,6 +202,11 @@ const server=http.createServer(async(req,res)=>{
   }catch(e){console.error('gateway assertion',e.stack?.match(/publication-service\.cjs:\d+/)?.[0],e.code||e.name);res.writeHead(422).end();}
 });
 process.on('message',msg=>{
+  if(process.env.CLADE_LONG_PROOF==='yes'){
+    if(msg==='clock-1')offset=901000;
+    if(msg==='clock-2')offset=1802000;
+    if(msg==='release-snapshot'&&release){release();release=undefined;}
+  }
   fault=msg;
   if(!verifying){
     currentCheck();
@@ -203,7 +216,8 @@ process.on('message',msg=>{
     if(msg==='restore-ref')bare('update-ref','refs/heads/'+branch.branch,branch.head.value,base.value);
   }
   if(!verifying && msg==='approve'){assert.ok(check);review={decision:'approved',q:check.q,head:check.head,id:check.id+1,user:705,after_check:check.id};}
-  process.send({calls,main:verifying?null:bare('rev-parse','main'),base:baseline.base});
+  process.send({calls,main:verifying?null:bare('rev-parse','main'),base:baseline.base,
+    ...(process.env.CLADE_LONG_PROOF==='yes'?{attempts}:{})});
 });
 process.on('disconnect',()=>process.exit());
 server.listen(0,'127.0.0.1',()=>process.send({port:server.address().port}));

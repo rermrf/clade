@@ -11,6 +11,7 @@ const format=process.env.CLADE_FIXTURE_FORMAT;
 const safe=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|WINDIR|SYSTEMROOT|TEMP|TMP|PATHEXT)$/i.test(k)));
 module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,three,clickSign,challenge})=>{
   const root=process.env.CLADE_PUBLICATION_ROOT,cli=process.env.CLADE_EXEC;
+  const recovery=process.env.CLADE_PG_DATABASE==='work_permits';
   const binding={repository_id:701,installation:702,owner:'lab',repository:'catalog',author_id:703,reviewer_id:705,check_app:704,protection:sha('policy'),preview:'isolated-preview',build_policy:sha('build'),gateway:'loopback'};
   const credentials={};
   for(const role of ['REF','PR','CI','READ','REVIEW','VERIFY']){
@@ -21,20 +22,24 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
     const key=randomBytes(32).toString('hex');credentials['CLADE_PUBLICATION_'+role]=key;
     binding[role.toLowerCase()]=sha(key);
   }
+  if(recovery){
+    credentials.CLADE_PUBLICATION_MERGE_PROOF=randomBytes(32).toString('hex');
+    binding.merge_actor=706;binding.merge_proof=sha(credentials.CLADE_PUBLICATION_MERGE_PROOF);
+  }
   const test=process.env.CLADE_TEST_IMAGE,model=process.env.CLADE_MODEL_IMAGE;
   const host=process.env.CLADE_DOCKER_ENDPOINT;
   function start(checker){
     const allowed=checker?['READ','REVIEW','VERIFY','CI','VERIFY_PROOF','REVIEW_PROOF']:['READ','PR','REF'];
     const keys=Object.fromEntries(allowed.map(k=>['CLADE_PUBLICATION_'+k,credentials['CLADE_PUBLICATION_'+k]]));
-    const child=fork(join(__dirname,'publication-service.cjs'),checker?['--checker']:[],{env:{...safe,...keys,CLADE_FIXTURE_FORMAT:format,CLADE_PUBLICATION_ROOT:root,...(checker?{CLADE_TEST_IMAGE:test,CLADE_DOCKER_ENDPOINT:host}:{})},windowsHide:true,stdio:['ignore','ignore','inherit','ipc']});
+    const child=fork(join(__dirname,'publication-service.cjs'),checker?['--checker']:[],{env:{...safe,...keys,CLADE_LONG_PROOF:recovery?'yes':'no',CLADE_FIXTURE_FORMAT:format,CLADE_PUBLICATION_ROOT:root,...(checker?{CLADE_TEST_IMAGE:test,CLADE_DOCKER_ENDPOINT:host}:{})},windowsHide:true,stdio:['ignore','ignore','inherit','ipc']});
     const closed=once(child,'close');
     const response=async()=>(await once(child,'message',{signal:AbortSignal.timeout(12000)}))[0];
-    return {ready:response(),async control(msg){const p=response();child.send(msg);return p;},async close(){child.kill();await closed;}};
+    return {ready:response(),response,async control(msg){const p=response();child.send(msg);return p;},async close(){child.kill();await closed;}};
   }
   const provider=start(false);let checker;
   const control=async msg=>{
     const [a,b]=await Promise.all([provider.control(msg),checker.control(msg)]);
-    return {...a,calls:{...a.calls,...b.calls}};
+    return {...a,calls:{...a.calls,...b.calls},...(recovery?{attempts:[a.attempts,b.attempts]}:{})};
   };
   try{
     binding.local_port=(await provider.ready).port;checker=start(true);binding.checker_port=(await checker.ready).port;
@@ -283,14 +288,30 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
       assert.equal(get('merge').approved,false);publish('authorize',merge.digest,'not_approved');
       await recheck();
     }
+    if(recovery){
+      // Crossing the signature window before issue closes the application only.
+      await checkpoint('permit-unsigned');await control('clock-1');
+      publish('authorize',merge.digest,'approval_expired');
+      apply('merge.request',key,merge.bundle.serial);merge=get('merge');
+      assert.equal(merge.bundle.merge_slot.generation,1);
+      await three('merge');await open(merger,'merge');await clickSign(merger,'merge');
+    }
     const facts=await control('');const permit=publish('authorize',merge.digest);
     assert.equal(permit.merge_sent,false);publish('authorize',merge.digest,'approval_used');
     assert.equal(facts.main,base);assert.deepEqual(facts.calls,{review:1,verify:1,publish_ref:1,create_pr:1,ci:5});
     assert.deepEqual(get('merge').consumed,['merge']);
     assert.equal(project('query','publication.get',key).permit.digest,permit.permit);
+    if(recovery)await require('./permit.cjs')({key,credentials,permit,merge,apply,get,project,publish,pending,checkpoint,three,open,merger,clickSign,control,provider,post,pendingVote});
     apply('work.withdraw',{order,action:'submit_pr',digest:prOnly.digest,reason:'stop'},prOnly.bundle.serial);
     publish('snapshot',undefined,'submission_revoked');publish('ci',undefined,'submission_revoked');
     assert.equal(get('merge').approved,false);
-    console.log('PASS: Q, independent CI and review, three new votes, single merge permit; merges 0',q.proposal,permit.permit);
+    if(recovery){
+      assert.deepEqual(facts.attempts,[2,7]);
+      const end=await control('');
+      assert.equal(end.main,base);
+      assert.deepEqual(end.calls,{review:1,verify:1,publish_ref:1,create_pr:1,ci:6});
+      assert.deepEqual(end.attempts,[2,8]);
+      console.log('PASS: G4 four permits, pre-auth non-GET 2+7 -> 2+8 (one CI), unchanged main, merges 0');
+    }else console.log('PASS: Q, independent CI and review, three new votes, single merge permit; merges 0',q.proposal,permit.permit);
   } finally {await Promise.all([provider.close(),checker?.close()]);}
 };

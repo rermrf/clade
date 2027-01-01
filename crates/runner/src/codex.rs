@@ -7,6 +7,7 @@ use tokio::{
     process::{Child, ChildStdout},
 };
 
+pub(crate) mod isolated;
 struct Server {
     child: Child,
     input: BufReader<ChildStdout>,
@@ -68,25 +69,29 @@ impl Server {
             .map_err(|_| "disconnected")
     }
 
+    async fn raw_frame(&mut self) -> Result<Value> {
+        let mut line = vec![];
+        let n = (&mut self.input)
+            .take(524289)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(|_| "disconnected")?;
+        self.bytes += n;
+        if n == 0 {
+            return Err("disconnected");
+        }
+        if n > 524288 || self.bytes > 8 * 1024 * 1024 || !line.ends_with(b"\n") {
+            return Err("frame_limit");
+        }
+        let v: Value = serde_json::from_slice(&line).map_err(|_| "protocol")?;
+        if !v.is_object() {
+            return Err("protocol");
+        }
+        Ok(v)
+    }
     async fn frame(&mut self) -> Result<Value> {
         loop {
-            let mut line = vec![];
-            let n = (&mut self.input)
-                .take(524289)
-                .read_until(b'\n', &mut line)
-                .await
-                .map_err(|_| "disconnected")?;
-            self.bytes += n;
-            if n == 0 {
-                return Err("disconnected");
-            }
-            if n > 524288 || self.bytes > 8 * 1024 * 1024 || !line.ends_with(b"\n") {
-                return Err("frame_limit");
-            }
-            let v: Value = serde_json::from_slice(&line).map_err(|_| "protocol")?;
-            if !v.is_object() {
-                return Err("protocol");
-            }
+            let v = self.raw_frame().await?;
             if v.get("method").is_some() && v.get("id").is_some() {
                 self.write(deny(&v)).await?;
                 continue;

@@ -9,6 +9,11 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
   const permit=scope.model_policy_ref;
   assert.match(permit,/^[a-f0-9]{64}$/);
   const claim={...poll,op:'agent.poll',permit};
+  const codex=scope.model_permit.adapter==='clade.agent.v2';
+  if(codex){
+    assert.equal((await send(claim)).idle,true);
+    claim.adapter=scope.model_permit.adapter;
+  }
   assert.equal((await send(poll)).idle,true);
   assert.equal((await send({...claim,permit:'a'.repeat(64)})).idle,true);
   assert.equal(scope.model_permit.outbound,false);
@@ -18,6 +23,7 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
   assert.equal(scope.model_permit.admission_only,admission);
   await open(chair,'develop');
   await wait(chair,admission?'本地多轮开发 · 禁止外发 · 仅能力预检':'本地多轮开发 · 禁止外发');
+  if(codex)await wait(chair,"Codex 离线实验 · 合成回复 · 仅本机回环 · 不保留正文 · 每次最多 4096 输出字节 · 总费用上限 0 USD · 无交付资格");
   for(const width of [1280,360]){await chair.setViewportSize({width,height:800});await layout(chair,'agent-'+width);}
   const auth=path.join(process.env.CLADE_MODEL_PERMITS,permit+'.json');
   const config=fs.readFileSync(auth,'utf8');
@@ -35,7 +41,7 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
     .update(JSON.stringify([permit,wire,sha(sorted(body)),bytes])).digest('hex');
   const start=async grant=>{
     const fence=grant.fence,thread=randomUUID();
-    const probe={protocol:'clade.agent.v1',origin:grant.origin,admission_only:false,tools:[],filesystem:false,network:false,retention:'none',meter:'bytes/v1',one_call:true};
+    const probe=codex?{protocol:claim.adapter,origin:grant.origin,profile:scope.model_permit.offline.profile,tools:[],network:false}:{protocol:'clade.agent.v1',origin:grant.origin,admission_only:false,tools:[],filesystem:false,network:false,retention:'none',meter:'bytes/v1',one_call:true};
     const open={kind:'open',thread,probe,tag:tag(grant.development,{thread,probe,fence})};
     const step=(s,id)=>send({op:'agent.step',fence,step:s},id);
     for(const change of [{tools:['shell']},{network:true},{origin:grant.origin==='live'?'fixture':'live'}]){
@@ -45,6 +51,14 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
     assert.equal((await step(open)).kind,'agent_opened');
     return {fence,thread,step};
   };
+  if(process.env.CLADE_AGENT_LAB==='codex-pair'){
+    const withoutPermit=async check=>{
+      fs.unlinkSync(auth);
+      try{await check();}finally{fs.writeFileSync(auth,config);}
+    };
+    await require('./codex-peer.cjs')({withoutPermit,url,a:token,b:second,poll:claim,agent:{permit,key:process.env.CLADE_MODEL_RECEIPT_KEY,adapter:claim.adapter},get,checkpoint});
+    return;
+  }
   if(process.env.CLADE_AGENT_LAB==='handoff'){
     await require('./agent-peer.cjs')({url,get,poll:claim,backup:async reference=>{
       assert.equal(project('query','candidate.verify',{order:'work-1',reference}).verified_bytes,true);
@@ -53,8 +67,26 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
       a:token,b:second});
     return;
   }
+  const fault=/^codex-(lost|stop|refused|limited|slow|tool)$/.test(process.env.CLADE_AGENT_LAB)?process.env.CLADE_AGENT_LAB:null;
+  if(fault){
+    const first=await send(claim);
+    const {step,fence}=await start(first);
+    const call_id=randomUUID(),request={kind:'request',call_id,previous:first.scope_digest,files:[],reads:[]};
+    const id=randomUUID(),input=await step(request,id);
+    assert.equal(input.kind,'agent_requested');assert.equal((await step(request,id)).parts,undefined);
+    assert.equal(await step({kind:'abort',call_id,tag:tag(input.wire_sha256,{aborted:call_id})}),'capability_mismatch');
+    const cmd={order:'work-1',digest:card.digest,epoch:fence.epoch,action:'takeover'};
+    // Revoke the test permission while a request is reserved. The original
+    // attempt must be closed before the test authority is restored.
+    fs.unlinkSync(auth);
+    try{
+      assert.equal(await step({kind:'lookup',call_id}),'model_capability_denied');
+      apply('work.control',cmd,card.bundle.serial);
+    }finally{fs.writeFileSync(auth,config);}
+    assert.equal(await step(request),'stale_attempt');
+  }
   let owner=token;
-  if(!clade&&!scope.model_permit.admission_only){
+  if(!codex&&!clade&&!scope.model_permit.admission_only){
     const grant=await send(claim);
     assert.equal(grant.kind,'leased');
     const {fence,thread,step}=await start(grant);
@@ -99,11 +131,63 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
   const daemon=path.join(path.dirname(process.env.CLADE_EXEC),process.platform==='win32'?'clade-agentd.exe':'clade-agentd');
   let clean=false;
   try{
-    const agent=spawnSync(daemon,['agent-once',capFile],{env:{...env,CLADE_DEVICE_PORT:port,CLADE_DEVICE_ROOT:scratch,CLADE_DEVICE_REPO:process.env.CLADE_G2_REPO,CLADE_DEVICE_TOKEN:owner,CLADE_MODEL_IMAGE:poll.model_image,CLADE_TEST_IMAGE:poll.test_image,CLADE_DOCKER_ENDPOINT:process.env.CLADE_DOCKER_ENDPOINT,CLADE_PROCESSORS_DIGEST:poll.processors,CLADE_RUST_POOL_IMAGE:clade?poll.test_image:'',CLADE_MODEL_PERMIT:permit,CLADE_LIVE_MODEL_IMAGE:process.env.CLADE_LIVE_MODEL_IMAGE||'',CLADE_MODEL_RECEIPT_KEY:process.env.CLADE_MODEL_RECEIPT_KEY},encoding:'utf8',windowsHide:true,timeout:clade?350000:110000});
+    const agent=spawnSync(daemon,['agent-once',capFile],{env:{...env,...codex?{CLADE_AGENT_ADAPTER:claim.adapter}:{},CLADE_DEVICE_PORT:port,CLADE_DEVICE_ROOT:scratch,CLADE_DEVICE_REPO:process.env.CLADE_G2_REPO,CLADE_DEVICE_TOKEN:owner,CLADE_MODEL_IMAGE:poll.model_image,CLADE_TEST_IMAGE:poll.test_image,CLADE_DOCKER_ENDPOINT:process.env.CLADE_DOCKER_ENDPOINT,CLADE_PROCESSORS_DIGEST:poll.processors,CLADE_RUST_POOL_IMAGE:clade?poll.test_image:'',CLADE_MODEL_PERMIT:permit,CLADE_LIVE_MODEL_IMAGE:process.env.CLADE_LIVE_MODEL_IMAGE||'',CLADE_MODEL_RECEIPT_KEY:process.env.CLADE_MODEL_RECEIPT_KEY},encoding:'utf8',windowsHide:true,timeout:clade?350000:110000});
     const end=get(),events=end.context.map(x=>x.event);
     for(const instance of events.filter(e=>e.kind==='leased').map(e=>e.fence.instance)){
       const left=spawnSync('docker',['--host',process.env.CLADE_DOCKER_ENDPOINT,'ps','-aq','--filter','label=clade.instance='+instance],{env,encoding:'utf8',windowsHide:true,timeout:10000});
       assert.equal(left.status,0);assert.equal(left.stdout.trim(),'');
+    }
+    if(fault){
+       assert.equal(agent.status,2);
+       assert.equal(events.filter(e=>e.kind==='agent_aborted'&&e.termination?.status==='not_sent').length,1);
+       assert.equal(events.filter(e=>e.kind==='codex_sent').length,1);
+       assert.equal(events.filter(e=>e.kind==='consumed').length,fault==='codex-stop'?1:0);
+       const observed=['codex-stop','codex-tool'].includes(fault);
+       assert.equal(events.filter(e=>e.kind==='codex_observed').length,observed?1:0);
+       assert.ok(!events.some(e=>['test_reserved','sealed','collecting'].includes(e.kind)));
+       if(fault==='codex-stop')assert.equal(events.find(e=>e.kind==='consumed').manifest.state.phase,'stopped');
+       const mark=events.find(e=>e.kind==='codex_sent');
+       const injected=name=>path.join(process.env.CLADE_MODEL_PERMITS,name+'-'+mark.body_sha256);
+       if(fault==='codex-limited'){
+         assert.match(agent.stderr,/request_refused/);
+         assert.deepEqual(JSON.parse(fs.readFileSync(injected('limited')+'.json','utf8')),{error:'rate_limited',status:429});
+       }
+       if(fault==='codex-tool'){
+         assert.match(agent.stderr,/invalid_response/);
+         const fact=events.find(e=>e.kind==='codex_observed').fact;
+         assert.equal(fact.call_id,mark.call_id);
+         assert.equal(fact.reply_sha256,sha(JSON.stringify({decision:{action:'tool_result',output:'untrusted'}})));
+       }
+       if(fault==='codex-slow'){
+         assert.match(agent.stderr,/request_refused/);
+         const sample=JSON.parse(fs.readFileSync(injected('fragment')+'.json','utf8'));
+         assert.equal(sample.call_id,mark.call_id);
+         assert.equal(sample.second,true);
+         // A two-second total deadline, not an early disconnect or a new
+         // two-second window after receiving the second chunk at 1250 ms.
+         assert.ok(sample.elapsed>=1800&&sample.elapsed<2500, String(sample.elapsed));
+         console.log('PASS: offline fragmented reply stopped at ms',Math.round(sample.elapsed));
+       }
+       const ctrl={order:'work-1',digest:card.digest,epoch:mark.fence.epoch,action:'cancel'};
+       apply('work.control',ctrl,card.bundle.serial);
+       const cert=path.join(process.env.CLADE_MODEL_PERMITS,'observed-'+mark.body_sha256+'.json');
+       const exported=['codex-lost','codex-slow'].includes(fault);
+       if(exported){
+         const valid=fs.readFileSync(cert,'utf8');
+         fs.unlinkSync(cert);
+         assert.equal((await send(claim)).idle,true);
+         assert.equal(get().context.filter(x=>x.event.kind==='agent_aborted').length,1);
+         fs.writeFileSync(cert,valid);
+       }
+       assert.equal((await send(claim)).idle,true);
+       const done=get().context.map(x=>x.event);
+       assert.equal(done.filter(e=>e.kind==='agent_aborted'&&e.termination?.status==='completed_discarded').length,exported||fault==='codex-tool'?1:0);
+       assert.equal(done.filter(e=>e.kind==='agent_aborted').length,exported||fault==='codex-tool'?2:1);
+       assert.equal(done.filter(e=>e.kind==='codex_sent').length,1);
+       assert.equal(await send({op:'heartbeat',fence:mark.fence}),'stale_attempt');
+       clean=true;
+       console.log('PASS: G5.5 fault',fault,'pre-send closed, no retry or seal');
+       return;
     }
     if(process.env.CLADE_AGENT_LAB==='stops'){
        assert.equal(agent.status,2);assert.match(agent.stderr,/context_overflow/);
@@ -136,7 +220,7 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
     assert.equal(end.status,'sealed');assert.equal(end.change_set.digest,sealed.reference);
     const checks=events.filter(e=>e.kind==='test_observed').map(e=>e.observation);
     assert.deepEqual(checks.map(o=>o.reason),['compile_failed','test_failed','pass']);
-    assert.deepEqual(checks.map(o=>o.exit),clade?[101,101,0]:[1,1,0]);
+    assert.deepEqual(checks.map(o=>o.exit),clade||codex?[101,101,0]:[1,1,0]);
     for(const o of checks){
        const log=fs.readFileSync(path.join(scratch,'test-'+o.log_ref+'.log'));
        assert.equal(sha(log),o.log_sha256);
@@ -147,7 +231,18 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
        console.log('G3 test',o.reason,o.exit,o.ended-o.started,h.cpu_usec,h.memory_peak,h.scratch_sampled_max_bytes,o.draft_or_commit);
     }
     const calls=events.filter(e=>e.kind==='agent_requested'&&e.fence.epoch===events.at(-1).fence.epoch),turns=events.filter(e=>e.kind==='consumed');
-    if(!clade){
+    if(codex){
+       const sent=events.filter(e=>e.kind==='codex_sent');
+       assert.equal(sent.length,8);assert.equal(turns.length,8);
+       for(const k of ['process','physical_thread','physical_turn'])assert.equal(new Set(sent.map(e=>e[k])).size,8);
+       for(const [i,s] of sent.entries()){
+         const m=turns[i].manifest;
+         assert.equal(m.provider.source,'synthetic');assert.equal(m.provider.fee_micros,0);
+         assert.equal(m.provider.body_sha256,s.body_sha256);assert.equal(s.wire_sha256,calls[i].wire_sha256);
+         assert.equal(m.turn,s.physical_turn);assert.equal(m.provider.physical_thread,s.physical_thread);
+       }
+       console.log('OFFLINE',JSON.stringify(sent.map(e=>[e.input_bytes,e.marked_ms-calls.find(c=>c.call_id===e.call_id).requested_ms])));
+    }else if(!clade){
        assert.equal(events.filter(e=>e.kind==='agent_aborted').length,1);
        assert.equal(events.filter(e=>e.kind==='leased').length,2);
        assert.equal(events.at(-1).usage.turns,calls.length+1);
@@ -185,7 +280,7 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
     assert.ok(verified.record.body.entries.some(e=>e.op==='add'));
     await checkpoint('agent-backup');
     clean=true;
-    console.log('PASS: G3 sealed',clade?'Clade':'Go',sealed.reference,sealed.tree.value,sealed.diff,'pages',pages.length,JSON.stringify(events.at(-1).usage));
+    console.log(codex?'PASS: G5.5 offline sealed':'PASS: G3 sealed',codex?'Rust':clade?'Clade':'Go',sealed.reference,sealed.tree.value,sealed.diff,'pages',pages.length,JSON.stringify(events.at(-1).usage));
   }finally{
     assert.equal(path.dirname(fs.realpathSync(scratch)),root);assert.ok(!fs.lstatSync(scratch).isSymbolicLink());
     if(clean)fs.rmSync(scratch,{recursive:true,maxRetries:3});

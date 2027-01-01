@@ -459,6 +459,19 @@ impl Snapshot {
             .collect::<Vec<_>>();
         clade_engine::project::processor::manifest(&files)
     }
+    pub(super) fn issued_files(&self, frame: &Value) -> Result<Vec<File>> {
+        let mut sources = Vec::new();
+        for r in frame["issued"].as_array().ok_or("invalid_request")? {
+            let p = r["path"].as_str().ok_or("invalid_request")?;
+            if let Some(text) = self.original.get(p) {
+                sources.push(File {
+                    path: p.into(),
+                    text: text.clone(),
+                });
+            }
+        }
+        Ok(sources)
+    }
     pub fn collect(&self) -> Result<Vec<File>> {
         let mut out = Files::new();
         scan(&self.dir, &self.dir, &self.expected, &mut out)?;

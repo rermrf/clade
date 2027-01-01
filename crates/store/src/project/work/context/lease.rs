@@ -48,6 +48,22 @@ impl Context<'_, '_> {
         let start:i64=self.tx.query_one("SELECT floor(extract(epoch FROM recorded)*1000)::bigint FROM clade.work_grants WHERE workspace=$1 AND digest=$2 AND effect='activate'", &[&ws,&hash])?.get(0);
         let seconds: i64 = decode(b["scope"]["budget"]["seconds"].clone())?;
         let expires = decode::<i64>(b["expires_at"].clone())?.min(start + seconds * 1000);
+        if agent::codex::enabled(&b["scope"]) {
+            let scope = &b["scope"];
+            let profile = &scope["model_permit"]["offline"]["profile"];
+            let n = clade_engine::device::context::agent::v2::rounds(
+                decode(profile["reads"].clone())?,
+                decode(profile["edits"].clone())?,
+                decode(profile["pages"].clone())?,
+                8,
+            )
+            .map_err(invalid)?;
+            let floor = agent::codex::time_floor(scope, n, decode(profile["edits"].clone())?)?;
+            let end = expires.min(decode(scope["model_permit"]["expires_ms"].clone())?);
+            if self.now()?.saturating_add(floor) > end as u64 {
+                return refuse("model_timeout");
+            }
+        }
         self.tx.execute("INSERT INTO clade.work_attempts(workspace,digest,epoch,deadline,progress,expires,status) VALUES($1,$2,0,$3,$4,$3,'queued')",&[&ws,&hash,&expires,&start])?;
         Ok(())
     }
@@ -94,8 +110,13 @@ impl Context<'_, '_> {
                     model_image,
                     test_image,
                     permit,
+                    adapter,
                     ..
                 } if native
+                    && adapter
+                        .as_deref()
+                        .unwrap_or(clade_engine::device::context::agent::PROTOCOL)
+                        == bundle["scope"]["model_permit"]["adapter"]
                     && bundle["scope"]["mode"] == "local"
                     && bundle["scope"]["model_policy_ref"] == *permit
                     && bundle["scope"]["processors_digest"] == *processors
@@ -161,6 +182,20 @@ impl Context<'_, '_> {
             let mut reserve = usage.clone();
             if lease.agent() {
                 agent::minimum(lease.scope(), &parts, &mut reserve)?;
+                if agent::codex::enabled(lease.scope())
+                    && ((expires.min(decode::<i64>(
+                        lease.scope()["model_permit"]["expires_ms"].clone(),
+                    )?) - now)
+                        .max(0) as u64)
+                        < agent::codex::time_floor(
+                            lease.scope(),
+                            usize::from(reserve.turns - usage.turns),
+                            reserve.tests - usage.tests,
+                        )?
+                {
+                    exhausted = true;
+                    continue;
+                }
             } else {
                 reserve.turns += 1;
                 if let Some(output) =

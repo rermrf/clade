@@ -17,6 +17,9 @@ impl Context<'_, '_> {
         let start = self.now()?;
         let b = self.publication_bundle(order, reference, action, serial, start)?;
         if action==Purpose::SubmitPr && self.tx.query_opt("SELECT 1 FROM clade.publication_intents WHERE workspace=$1 AND reference=$2 AND action='create_pr'",&[&self.workspace.as_str(),&reference])?.is_some(){return refuse("approval_used");}
+        if action == Purpose::Merge {
+            return self.apply_merge(order, reference, serial, b);
+        }
         self.unused_trial(&b)?;
         self.insert_work(order, action, serial, b)
     }
@@ -77,6 +80,7 @@ impl Context<'_, '_> {
             let q = s.proposal()?;
             let facts = s.evidence()?;
             expires = expires.min(decode(s.fact(Op::Ci)?["valid_until_ms"].clone())?);
+            b["merge_slot"] = self.signed_slot(reference, serial, config.repository_id, q)?;
             b["parent_digest"] = json!(parent.hash);
             b["proposal"] = q.clone();
             b["evidence"] = facts.clone();
@@ -122,18 +126,15 @@ impl Context<'_, '_> {
             "not_approved",
         )?;
         if op == Op::Authorize {
-            let fresh:bool=self.tx.query_one("SELECT max(recorded)+interval '900 seconds'>clock_timestamp() FROM clade.work_reviews WHERE workspace=$1 AND digest=$2",&[&self.workspace.as_str(),&c.hash])?.get(0);
+            let fresh = self.signature_current(&c.hash)?;
             require(fresh, "approval_expired")?;
         }
         Ok(c)
     }
     pub(super) fn consume(&mut self, s: &State, cmd: &Command, op: Op) -> Result<String> {
         let c = self.approval(s, cmd, op)?;
-        let effect = if op == Op::Authorize {
-            "merge"
-        } else {
-            op.name()
-        };
+        require(op != Op::Authorize, "action_not_allowed")?;
+        let effect = op.name();
         require(
             c.bundle["effects"][c.consumed.len()] == effect,
             "approval_used",

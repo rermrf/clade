@@ -172,12 +172,24 @@ cargo run --locked --offline -p clade-runner --bin clade-agentd -- once fixtures
 | 1 | `query work.get` 获取 `change_set.digest`，再 `publish` 同一 `order,reference` 的 `materialize → review → verify` | 先复验封存字节与范围，再核对 H/T/D 和 Git Diff。作者自评、缺少逐路径证明、未解决阻断、错误签发或检查失败均不产生送审资格。|
 | 2 | `apply publish.request`，`payload={order,reference}`，首次 `base_rev=0`；浏览器由 `submit_pr` 权限持有人核对并签署 | 固定候选、完整差异、`clade/<reference>`、`main`、PR 正文、披露范围及托管绑定。送审有效期至多 900 秒，不授予合并权。|
 | 3 | `publish` 的 `publish_ref`、`create_pr`，另带 `approval` 为准确的送审卡摘要 | 两个意图及发送标记独立持久化。先查分支不存在，再条件创建并核对。只有目标 ref=H 才可创建 PR。若已确认分支而 PR 尚未发出，重新提案只能签“仅创建 PR”，不会推第二次分支。|
-| 4 | `publish` 的 `snapshot → ci → evidence` | 回读含已关闭 PR 的完整关联，核对所有文件后固定 Q，CI 之后另取独立评审。错 App、缺页、旧 head、撤评、保护或基线变化均停止。确定性变化使旧提案失效；需要新一轮时，`snapshot` 另传 `previous` 为上轮 Q，再独立执行检查、评审和签署。每个候选至多 32 个提案版本。有未决写或已有许可不得换 Q。|
+| 4 | `publish` 的 `snapshot → ci → evidence` | 回读含已关闭 PR 的完整关联，核对所有文件后固定 Q，CI 之后另取独立评审。错 App、缺页、旧 head、撤评、保护或基线变化均停止。确定性变化使旧提案失效；需要新一轮时，`snapshot` 另传 `previous` 为上轮 Q，再独立执行检查、评审和签署。每个候选至多 32 个提案版本。仅在 Q 失效、没有未决写、有效许可或成功事实且旧代合法关闭后才可换 Q。|
 | 5 | `apply merge.request`，`payload={order,reference}`，三名独立评审后由合格人员在网页重新签署；`publish` 的 `authorize` 另传最终卡 `approval` | 签名前后和消费前重看当前事实；签名只绑定该 Q、准确检查和评审 ID、聚合摘要及完整目标。生成一次受时限约束的许可，`merge_sent=false`。这里停止。|
 
 **数据与恢复**：`query publication.get` 携带 `{order,reference}` 查看本轮 H、差异、Q 和证据。返回的许可是历史记录，不是可绕过权限检查的写令牌。`query pending` 包含新旧意图；新版仅用 `publish` 的 `check` 加原 `order,reference` 只读核实。写前先提交发送标记；超时、重启、响应丢失或 `possibly_sent` 不得再 POST。404、歧义、分页或材料缺失保留未决，不能强推、关闭 PR 或删除分支来“恢复”。检查已发生事实和核准下一步分开，权限撤销后不恢复资格。开发自然到期且尚有未完成本地取证时，以当前开发卡序号和 `{order,reference}` 申请 `work.renew`，重新评审签署，`remaining` 只允许未发本地工作，`check_only` 仅查已有动作，不重新发设备租约或更换 H。过期的检查证明不能因补记而变长。
 
 回退时先停调度和写身份，保全缓存、封存件、签署、未决意图和已观察回执。停写备份后才能升级；恢复旧程序须用升级前备份单独建库，先核对已经发生的动作，不能直接降低版本或从备份重发。当前没有真实网关或托管环境验收结论。
+
+<a id="permit-recovery"></a>
+
+## M5.5.G4 合并许可和只读核对
+
+[存储 v13](../../crates/store/migrations/013.sql) 将已关联 PR 的合并审批与每代许可分开保存。旧试验、送审两步和交付协议继续用原消费键。普通构建止于许可签发，无合并发送入口。
+
+1. 先用 `publication.get` 和 `work.get` 核对工作单、封存引用、当前 Q、审批包、许可代次、前驱、截止及后继。历史卡按原 `serial` 查询。权限、证明、候选、同一 PR 的互斥状态和数据库时钟仍须实时复查。仅看 `available`、`historical` 或 `merge_sent` 不能决定发送。
+2. 仅签署窗口到期且未签发，或账本完整、许可为 `unsent` 且自然到期时，以当前合并卡序号为 `base_rev`，对原 `order,reference` 再次申请 `merge.request`。如 Q 仍有效，核对原 B/H/T/D、N、证据及新代次。重新完成三审和 WebAuthn，只将新卡摘要用于 `authorize`。旧卡不能重放。若 Q 失效且前代已合法关闭，另取 Q、CI 和独立复核。撤权、失效的候选验证、未决写或冻结均不能靠改引用或 `work.renew` 解除。
+3. `query pending` 列出需核对的意图。对合并项使用 `clade publish -`，输入 `op=check`、原 `order,reference` 和 `previous` 为确切的 intent。G4 只返回本地账本。标记提交后的崩溃、超时、404 和来源不明均按 `possibly_sent` 处理。不得重发。受信端必须对原请求签署带关闭水位、无在途且永久排除迟到效果的 `not_applied` 证明，才允许按政策重新申请。已确认执行 `confirmed` 永久关闭再次合并，资格另核。矛盾回执保留并冻结。
+4. 升级前停写、排空旧写者、备份并保存外部最高发送水位。旧许可保留原消费及截止，映射为首代待核对，旧卡不能沿旧路签发。缺键、来源冲突或恢复库有未核实的托管历史时隔离工作区。逻辑恢复先执行原 `baseline freeze` 流程，保留未决并核对原意图。物理恢复或相同库身份无法由库内数据识别，必须先停写隔离并从外部证明单写者和完整水位。当前无自动解除合并隔离的接口。回退保留新库审计，只读使用旧备份，禁止改版本、删行、清理唯一索引或双写。
+5. 专项复验在独立测试环境执行 `powershell -NoProfile -File tests\postgres\check.ps1 -Offline -M3 -PermitRecovery`。仅此隔离驱动在 `delivery-lab` 构建、专用临时库和回环替身中注入发送边界与签名观察。使用一次性独立执行身份和证明密钥，不给候选。测试库切换决策时钟，配套对端同步前移，原短证明测试仍在普通 `-M3`。不得将试验意图或回执用于实际托管。
 
 <a id="native"></a>
 
@@ -210,8 +222,65 @@ cargo run --locked --offline -p clade-runner --bin clade-agentd -- once fixtures
 - `verify_all` 逐根核对授权边、完整基线、已封存块、H 原文与证明关联；核验发现缺件将强制冻结；该操作可能撤销当前授权，须先停写确认影响。恢复原生封存件时须配置同水位的 `CLADE_PUBLICATION_ROOT` 和原检查/复核验证材料；管理员专用 `baseline_proofs` 保存原始签发信封，备份按敏感材料保管。冻结后允许 `query pending`、原 `publish` 的 `op=check`、`deliver` 的 `op=check` 按绑定只读查证、登记已发生事实。发布项用 pending 的 `run` 作 `order`，另传同项 `reference`，不允许发送新动作。缺证保持冻结，不能清除标记解冻。保留独立核对记录后，使用 `{"op":"resume","generation":1,"reconciliation":"<64位摘要>"}`，其中 generation 必须换为最后一次冻结返回值，reconciliation 为管理员核准的实际对账报告 SHA-256。仅核验通过且没有未决写才开放，原权限不复活，设备需重新登记。该摘要不是外部事实证明，不代替独立对账。
 - v11→v12 增量升级，不复写旧记录。回退先关闭新版入口、停止 GC、保留未决及原证据，确需旧客户端时只恢复升级前隔离副本并重新对账，禁止修改版本号。可在完整本地历史上运行 `cargo test --locked --offline -p clade-store --lib original_native -- --ignored --nocapture`；[P3](../../tests/postgres/check.ps1) 的 `-M3 -ContextIndex` 在一次性本机库中覆盖真实快照、两格式隔离发布、并发与备份故障。
 
+<a id="service-contracts"></a>
+
+## M5.5.G5 隔离服务契约
+
+在仓库根目录运行。第一条只需本地 Cargo 缓存，含双 Git 格式、计费与冲突、重启查证、同提交多构建、安装和回退。第二、三条另需可信专用 Docker 环境、已有离线镜像、Chrome 和仓内浏览器测试依赖。按所在环境选择专用 Docker context，禁止连接生产引擎。第二条的 `RustImage` 为本次已核验的 G2 Linux 镜像 ID，换镜像须重验来源、工具和平台。
+
+```powershell
+cargo test --locked --offline -p clade-store --test service -- --nocapture
+powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -AgentHandoff -ServiceContracts -RustImage sha256:786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a
+powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -PermitRecovery
+```
+
+- 两个脚本串行使用各自的一次性 PostgreSQL 项目。联测在同一引擎的非特权设备上重走 G3 合成会话。检查 `PASS independent H=` 与 `PASS: G5 signed Local continuation` 中的 H 一致，并核 N、Q、三条 Local 意图和唯一 ChangeSet。签署使用虚拟认证器。签前快照只访问本机回环，后续服务按规范字节走进程内隔离对端。CI 使用离线向量，保留原始独立验证日志。第三条另核旧版许可和第四代意图。
+- 仅试验域接收 `clade.service.v2`。服务实例、角色指纹、政策和控制器账本根在调用前固定。通知只触发重新读取。旧 `/github`、`.6` 与 v5 路由不接收新版发送权。正式资格向量只做离线比对。没有真实推理、真实 GitHub、受保护 CI、制品发布或部署。
+- 隔离测试在临时目录保存调用方、服务方、跨项目计量的独立账本。每本账的外置水位须与数据目录分开保全。仅在试验中使用，密钥临时生成。每个事务快照上限 4 MiB，最多 4095 次写入，达到上限停止。单次请求上限 1 MiB。模拟的费用以最小单位计，按最终规范请求字节的输入上界、未缓存价、强制输出上限和附加费预占。该计量方式尚未核准用于任何真实提供方。
+- 遇到中断或证据冲突先停止新版写，保存原签名请求、角色验证材料、账本与水位。完整历史用 `reconcile` 按原键查证。遇到 `history_gap` 时只可用独立保存的签名请求经 `investigate` 查证，不得补标、退款、重发或另开项目绕过。两份历史均落后时不能由这套试验存储自行判定，需外部可信水位及人工核对。测试结束由临时目录所有者和脚本清理，保留专用离线镜像。
+
+<a id="codex-offline"></a>
+
+## M5.5.G5.5 Codex App Server 离线实验
+
+只在可信专用 Docker 环境运行，沿用上文的浏览器、PostgreSQL、G2 离线镜像和本地依赖。执行前核对 Docker context、固定镜像和空闲端口。脚本只使用临时测试库、虚拟认证器和测试密钥。不要传入个人 Codex 配置、模型凭据、宿主控制套接字、业务仓库或任何上游 URL。下列命令从仓库根目录逐个运行，每次等项目清理后再运行下一条。
+
+```powershell
+$rust = 'sha256:786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a'
+docker image inspect --format '{{.Id}}' clade-executor:0.180.0 $rust
+powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -AgentHandoff -CodexOffline -RustImage $rust
+powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -AgentHandoff -CodexHandoff -RustImage $rust
+foreach ($case in 'lost','stop','refused','limited','slow','tool') {
+    powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -AgentHandoff -CodexOffline -RustImage $rust -CodexFault $case
+    if ($LASTEXITCODE) { throw "Codex fault $case failed" }
+}
+```
+
+- 镜像 ID 第一个须为 `sha256:ea3a10ef176087c7d1edb1527d2ef5e0096f5e6b0716aba30648d7b4aacbef44`，第二个须与 `$rust` 相同。版本或脚本变更须按[验收记录](../../docs/changes/clade-m5-5/plan.md#g55-record)重新核实二进制、两套 Schema 和隔离回显。设备协议仍为 `clade.device.v3`。仅显式登记 `clade.agent.v2`、同版签署、激活并持有单独许可的试验单可认领。审批页须显示合成回复、本机回环、不保留正文、4096 字节输出、0 USD 和无交付资格。
+- `-CodexOffline` 用货架微仓核 `PASS: G5.5 offline sealed`、八次合成请求、三次 Cargo 观察和 `PASS independent H=`。脚本答案只存在于[隔离对端](../../tests/browser/offline-codex.cjs)，检查器按源码策略给出可否决意见。该结果不证明自主开发、真实独立代码审查或 L1/L2。`-CodexHandoff` 改用单页小样，须见 `local-rehearsal`、两代累计六次调用和两次自测。本机两设备共用一个引擎。只有另获 B0 授权后才可走专用的双引擎入口并核实两端真实容器及 `docker-peer`，禁止继承以前的特权授权。
+- 故障组先核已预占但未发送时的撤权与换代，再分别注入丢回复、受控停止、认证失败、无签名限流、慢分片或有签名的伪工具结果。只核对原调用，禁止重发或产生候选。一次发送标记仅代表可能发送，实际到达数由回环对端独立记录。真实服务、账户计费及真实模型推理均未接通。
+- 中断时立即停新认领、披露与采纳。保全原许可、独立校验材料、工作单、备份和事件，按原 Fence、调用号与摘要查证。输入回放只回摘要，结果丢 ACK 用 `lookup`，封存丢 ACK 核原引用。旧代关闭后，无发送标记可在锁内记 `not_sent`。已有标记时只认原 `codex_observed` 或独立签名导出 `observed-<body_sha256>.json`，只核销未采纳的已执行事实。缺证明、冲突或只收到 429 时保持冻结，不能重签绕开。
+- 结束时查本次项目、容器、卷、网络和设备根目录，失败现场须先核归属、无在途且证据已保全。禁止按名称前缀批量清理。回退先冻结新版任务并核清未决，保留 v13 原库和 v2 审计。旧客户端只能处理原协议的任务，不能接管 v2 或重发原调用。专用镜像保留。
+
+### G5.5 专用 B0 复验
+
+**仅在单独授权的专用 Kiri 环境执行。** 先核对 [B0 记录](../../docs/changes/clade-m5-5/plan.md#g55-b0)、本机离线组、镜像 ID 与可用磁盘。若缺少临时对端和旧编辑器镜像，可用本地已核缓存分别在 `infra/peer` 和 `fixtures/m5-5/editor` 执行 `docker --context kiri build --network=none --pull=false --load`，使用本轮唯一标签，核实 ID 后再继续。缓存不足或 ID 不符即停。以下脚本启动临时特权 DinD，禁止在普通开发机运行，禁止另挂宿主套接字。每次只跑一个项目。
+
+```powershell
+$env:DOCKER_CONTEXT = 'kiri'
+$env:CARGO_NET_OFFLINE = 'true'
+powershell -NoProfile -File tests\postgres\check.ps1 -Offline -M4 -Handoff -PeerDocker -AgentHandoff -CodexHandoff `
+    -PeerImage sha256:6ae17feb584c3fd2d2794064a9c331f28f13270441dd06b31bcc3df678f1fee6 `
+    -EditorImage sha256:40ba77e7a412c8bb9b893da98c1e3515aad012c8a6691441d5d78bb4d6cab6a1 `
+    -ProcessorEditorImage sha256:ea3a10ef176087c7d1edb1527d2ef5e0096f5e6b0716aba30648d7b4aacbef44 `
+    -ProcessorRustImage sha256:786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a
+if ($LASTEXITCODE) { throw 'G5.5 B0 failed' }
+```
+
+逐项核对两个不同的 Engine、私有 cgroup、仅对端特权、两套无网络执行容器及镜像。以 `PASS: G5.5 verified roles, metering and Diff`、`handoff docker-peer`、六次合成请求、两次自测、零外发及付费、独立 H 与历史双格式回归共同判定。检查项目、容器、卷、网络、临时目录和临时镜像标签，不删除他人或长期资源。B0 授权不可跨轮沿用。后续实验先看 [A6 准入清单](../../docs/changes/clade-m5-5/a6-readiness.md)，这里的命令均无真实模型通道。
+
 ## 兼容与恢复
 
-[006.sql](../../crates/store/migrations/006.sql) 在迁移事务内扩展可见性视图，按首版设计为计划继承仓库，令旧索引失效并将存储升级到 v6；此后 [007.sql](../../crates/store/migrations/007.sql) 添加契约存储并升级到 v7；[008.sql](../../crates/store/migrations/008.sql) 增加工作单、动作消费与撤回记录并升级到 v8；[009.sql](../../crates/store/migrations/009.sql) 增加只读尝试与引用日志，升级到 v9；[010.sql](../../crates/store/migrations/010.sql) 增加分块与候选存储，升级到 v10；[011.sql](../../crates/store/migrations/011.sql) 增加受控提交与托管意图、提案、证据和许可，升级到 v11；[012.sql](../../crates/store/migrations/012.sql) 增加原生基线、原始对象、保留根与回收栅栏，升级到 v12。只在确认停写、备份、旧动作已排空或可查证时执行。旧库 `simulation` 标志不变；旧客户端不能继续在线访问。索引可用原 `reindex` 按新请求 ID 重建，重建前允许显式降级到权威正文搜索。旧签署 JSON、收件、发件、回执、附录和 v1/v2 事件不重写。发布页将旧版推断与实际验证退出码分栏；`actual` 仍是旧推断，不是新版逐项观察。
+[006.sql](../../crates/store/migrations/006.sql) 在迁移事务内扩展可见性视图，按首版设计为计划继承仓库，令旧索引失效并将存储升级到 v6；此后 [007.sql](../../crates/store/migrations/007.sql) 添加契约存储并升级到 v7；[008.sql](../../crates/store/migrations/008.sql) 增加工作单、动作消费与撤回记录并升级到 v8；[009.sql](../../crates/store/migrations/009.sql) 增加只读尝试与引用日志，升级到 v9；[010.sql](../../crates/store/migrations/010.sql) 增加分块与候选存储，升级到 v10；[011.sql](../../crates/store/migrations/011.sql) 增加受控提交与托管意图、提案、证据和许可，升级到 v11；[012.sql](../../crates/store/migrations/012.sql) 增加原生基线、原始对象、保留根与回收栅栏，升级到 v12。[013.sql](../../crates/store/migrations/013.sql) 增加合并许可代次、事件和恢复隔离，升级到 v13。只在确认停写、备份、旧动作已排空或可查证时执行。旧库 `simulation` 标志不变；旧客户端不能继续在线访问。索引可用原 `reindex` 按新请求 ID 重建，重建前允许显式降级到权威正文搜索。旧签署 JSON、收件、发件、回执、附录和 v1/v2 事件不重写。发布页将旧版推断与实际验证退出码分栏；`actual` 仍是旧推断，不是新版逐项观察。
 
 失败时迁移整笔回滚。升级后需回退先停写、保留新记录与审计，在隔离库恢复升级前备份，只读核对未决动作和实际指针，再决定切换。不得改小版本号、从备份盲发动作或复用旧授权。此过程不涉及真实发布或自动降级。

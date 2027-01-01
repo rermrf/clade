@@ -10,6 +10,7 @@ use clade_engine::{
     },
 };
 use std::collections::BTreeMap;
+pub(super) mod codex;
 const PAGE: usize = 1024;
 impl Context<'_, '_> {
     pub(super) fn verify_agent_history(
@@ -21,13 +22,16 @@ impl Context<'_, '_> {
         base: &Baseline,
         exec: &Execution,
     ) -> Result<Value> {
-        let rows=self.tx.query("SELECT result,request FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND NOT reserved AND result->>'kind' IN ('leased','issued','agent_opened','agent_requested','consumed','test_reserved','test_running','test_observed','edited','collecting') ORDER BY seq",&[&self.workspace.as_str(),&grant,&fence.epoch])?;
+        let rows=self.tx.query("SELECT result,request FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND NOT reserved AND result->>'kind' IN ('leased','issued','agent_opened','agent_requested','codex_sent','codex_observed','consumed','test_reserved','test_running','test_observed','edited','collecting') ORDER BY seq",&[&self.workspace.as_str(),&grant,&fence.epoch])?;
         let mut issued = BTreeMap::<String, Value>::new();
         let mut mandatory = Vec::new();
         let mut admission = String::new();
         let mut previous = b["scope_digest"].clone();
         let mut thread = Value::Null;
         let mut pending = Value::Null;
+        let mut sent = Value::Null;
+        let mut observed = Value::Null;
+        let v2 = codex::enabled(&b["scope"]);
         let mut state = Value::Null;
         let mut check = Value::Null;
         let mut result = Value::Null;
@@ -69,7 +73,7 @@ impl Context<'_, '_> {
                 }
                 Some("agent_opened") if phase == "open" => {
                     ensure(
-                        e["probe"] == agent::probe(&b["origin"], false)
+                        e["probe"] == codex::probe(&b["scope"], &b["origin"])
                             && e["permit"] == b["scope"]["model_policy_ref"]
                             && sha256(key(&e["receipt"])?)
                             && b["scope"]["model_permit"]["admission_only"] == false,
@@ -128,6 +132,25 @@ impl Context<'_, '_> {
                         next_page = 0
                     }
                     pending = e;
+                    phase = if v2 { "dispatch" } else { "reply" };
+                }
+                Some("codex_sent") if phase == "dispatch" => {
+                    ensure(
+                        e["call_id"] == pending["call_id"]
+                            && e["wire_sha256"] == pending["wire_sha256"]
+                            && e["permit"] == pending["permit"],
+                        "invalid_receipt",
+                    )?;
+                    sent = e;
+                    phase = "observation";
+                }
+                Some("codex_observed") if phase == "observation" => {
+                    ensure(
+                        e["call_id"] == sent["call_id"]
+                            && e["dispatch"] == proof("codex_sent", &sent)?,
+                        "invalid_receipt",
+                    )?;
+                    observed = e;
                     phase = "reply";
                 }
                 Some("consumed") if phase == "reply" => {
@@ -142,6 +165,24 @@ impl Context<'_, '_> {
                             && e["consumed"] == proof("consumed", m)?,
                         "stale_context",
                     )?;
+                    if v2 {
+                        let fact = &m["provider"];
+                        ensure(
+                            *fact == observed["fact"]
+                                && m["receipt"] == observed["tag"]
+                                && m["terminal"].as_str().is_some_and(sha256)
+                                && m["turn"] == sent["physical_turn"]
+                                && fact["physical_thread"] == sent["physical_thread"]
+                                && fact["physical_turn"] == sent["physical_turn"]
+                                && fact["process"] == sent["process"]
+                                && fact["call_id"] == sent["call_id"]
+                                && fact["body_sha256"] == sent["body_sha256"]
+                                && fact["source"] == "synthetic"
+                                && fact["output_bytes"] == m["output_bytes"]
+                                && m["dispatch"] == proof("codex_sent", &sent)?,
+                            "invalid_receipt",
+                        )?;
+                    }
                     previous = e["consumed"].clone();
                     state = m["state"].clone();
                     if state["phase"] == "test" {
@@ -319,6 +360,9 @@ fn admission_sizes(scope: &Value, parts: &[Part]) -> Result<[usize; 3]> {
 }
 
 pub(super) fn minimum(scope: &Value, parts: &[Part], reserve: &mut Usage) -> Result<()> {
+    if codex::enabled(scope) {
+        return codex::capacity(scope, parts, reserve);
+    }
     let sizes = admission_sizes(scope, parts)?;
     let window: usize = decode(scope["context_budget"]["window"].clone())?;
     ensure(sizes.iter().all(|&len| len <= window), "context_overflow")?;
@@ -333,6 +377,23 @@ pub(super) fn minimum(scope: &Value, parts: &[Part], reserve: &mut Usage) -> Res
         3 * decode::<usize>(scope["context_budget"]["processor"]["output"].clone())?;
     Ok(())
 }
+fn completion_floor(usage: &Usage, future: usize, tests: usize, output: usize) -> Result<Usage> {
+    let mut worst = usage.clone();
+    let need = future + 1;
+    worst.turns = worst
+        .turns
+        .saturating_add(u8::try_from(need).map_err(|_| invalid("context_overflow"))?);
+    worst.tokens += need * agent::v2::INPUT;
+    worst.bytes += need * agent::v2::INPUT;
+    worst.actions += need * 2 + tests * 2 + 1;
+    worst.tests += tests;
+    // The current page is already charged. Before a successful test,
+    // the two future turns are the Diff request and at least one page.
+    worst.reads += future.checked_sub(tests).ok_or(Error::CorruptData)?;
+    worst.output_reserved += need * output;
+    Ok(worst)
+}
+
 fn pages(patch: &str) -> Vec<&str> {
     let mut rest = patch;
     let mut pages = vec![];
@@ -385,9 +446,18 @@ impl Context<'_, '_> {
         let deny = || invalid("model_capability_denied");
         let root = std::env::var_os("CLADE_MODEL_PERMITS").ok_or_else(deny)?;
         ensure(
-            sha256(id) && proof("model_permit", permit)? == id,
+            sha256(id)
+                && proof(
+                    if codex::enabled(scope) {
+                        "codex_permit"
+                    } else {
+                        "model_permit"
+                    },
+                    permit,
+                )? == id,
             "model_capability_denied",
         )?;
+        codex::authorized(scope)?;
         let path = std::path::Path::new(&root).join(format!("{id}.json"));
         let metadata = path.symlink_metadata().map_err(|_| deny())?;
         ensure(
@@ -428,6 +498,9 @@ impl Context<'_, '_> {
     AND NOT EXISTS(SELECT FROM clade.context_requests x WHERE (x.workspace,x.digest,x.epoch)=(r.workspace,r.digest,r.epoch)
       AND x.result->>'kind' IN ('consumed','agent_aborted') AND x.result->>'call_id'=r.result->>'call_id') LIMIT 1",&[&ws,&permit])? else{return Ok(())};
         let pending: Value = row.get(2);
+        if pending["adapter"] == agent::v2::PROTOCOL {
+            return self.reconcile_codex(&pending, row.get(0), row.get(1));
+        }
         let grant = key(&pending["development"])?;
         let wire = key(&pending["wire_sha256"])?;
         ensure(sha256(wire), "invalid_receipt")?;
@@ -469,6 +542,12 @@ impl Context<'_, '_> {
         if self.tx.query_opt("SELECT FROM clade.context_requests WHERE workspace=$1 AND digest<>$2 AND result->>'kind'='leased' AND result->>'model_policy_ref'=$3 LIMIT 1",&[&ws,&l.hash,&policy])?.is_some(){
       return refuse("model_permit_used")
    }
+        if codex::enabled(l.scope()) {
+            // An offline project key is dedicated to one order. Never share
+            // a zero-price pool or start a new balance by changing the Fence.
+            let proxy = key(&l.scope()["model_permit"]["offline"]["proxy_key"])?;
+            ensure(self.tx.query_opt("SELECT FROM clade.context_requests WHERE workspace=$1 AND digest<>$2 AND result->>'kind'='leased' AND result#>>'{model_permit,offline,proxy_key}'=$3 LIMIT 1",&[&ws,&l.hash,&proxy])?.is_none(),"model_permit_used")?;
+        }
         let grants=self.tx.query("SELECT digest FROM clade.work_orders WHERE workspace=$1 AND work_order=$2 AND action='develop'",&[&ws,&l.fence.run.as_str()])?;
         for row in grants {
             if self.unresolved_agent(row.get(0))? {
@@ -520,13 +599,17 @@ impl Context<'_, '_> {
         ensure(self.latest(l, "agent_aborted")?.is_null(), "agent_stopped")?;
         if self.unresolved_agent(&l.hash)? {
             return ensure(
-                matches!(op,Operation::Agent{step,..} if matches!(**step,Step::Reply{..})),
+                matches!(op,Operation::Agent{step,..} if matches!(**step,Step::Reply{..}|Step::Dispatch{..}|Step::Complete{..})),
                 "call_pending",
             );
         }
         match op {
             Operation::Agent { step, .. } => ensure(
-                !matches!(phase, "frozen" | "stopped") && !matches!(**step, Step::Reply { .. }),
+                !matches!(phase, "frozen" | "stopped")
+                    && !matches!(
+                        **step,
+                        Step::Reply { .. } | Step::Dispatch { .. } | Step::Complete { .. }
+                    ),
                 "invalid_transition",
             ),
             Operation::Read {
@@ -574,7 +657,11 @@ impl Context<'_, '_> {
         previous: &str,
     ) -> Result<Option<publication::git::Material>> {
         let state = self.agent_state(l)?;
-        if state["phase"] != "diff" {
+        if state["phase"] != "diff"
+            && !(codex::enabled(l.scope())
+                && state["seq"] != 0
+                && self.latest(l, "test_observed")?["diagnostic"]["reason"] == "pass")
+        {
             return Ok(None);
         }
         self.agent_permit(l)?;
@@ -622,6 +709,7 @@ impl Context<'_, '_> {
     ) -> Result<Value> {
         ensure(l.agent(), "capability_mismatch")?;
         let scope = l.scope();
+        let v2 = codex::enabled(scope);
         let permit = &scope["model_policy_ref"];
         let origin = &l.bundle["origin"];
         let plan = l.editor()?;
@@ -636,8 +724,7 @@ impl Context<'_, '_> {
         if let Step::Open { thread, probe, tag } = step {
             ensure(
                 opened.is_null()
-                    && *probe
-                        == agent::probe(origin, scope["model_permit"]["admission_only"] == true)
+                    && *probe == codex::probe(scope, origin)
                     && thread != &l.fence.instance,
                 "model_capability_denied",
             )?;
@@ -669,9 +756,11 @@ impl Context<'_, '_> {
             // Recovery is not a model action. Bound fresh status requests per call.
             let count:i64=self.tx.query_one("SELECT count(*) FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'='agent_lookup' AND result->>'call_id'=$4",&[&self.workspace.as_str(),&l.hash,&l.fence.epoch,&call_id.as_str()])?.get(0);
             ensure(count < 4, "lookup_limit")?;
-            return Ok(
-                json!({"kind":"agent_lookup","state":state,"thread":thread,"turn":consumed["manifest"]["turn"],"response_sha256":consumed["manifest"]["response_sha256"],"call_id":call_id,"pending":self.unresolved_agent(&l.hash)?,"consumed":consumed["consumed"]}),
-            );
+            let mut lookup = json!({"kind":"agent_lookup","state":state,"thread":thread,"turn":consumed["manifest"]["turn"],"response_sha256":consumed["manifest"]["response_sha256"],"call_id":call_id,"pending":self.unresolved_agent(&l.hash)?,"consumed":consumed["consumed"]});
+            if v2 {
+                lookup["provider"] = consumed["manifest"]["provider"].clone();
+            }
+            return Ok(lookup);
         }
         if let Step::Request {
             call_id,
@@ -698,12 +787,16 @@ impl Context<'_, '_> {
                     "test_required",
                 )?;
                 diagnostic = result["diagnostic"].clone();
+                if let Some(obj) = diagnostic.as_object_mut() {
+                    obj.remove("witness");
+                }
                 ensure(can_continue(&diagnostic["reason"]), "execution_stopped")?;
                 diagnostic["invocation"] = result["observation"]["invocation"].clone();
             }
             let mut review = json!({});
             let mut diff_text = "";
             let evidence;
+            let mut review_pages = 0;
             if state["phase"] == "diff" {
                 ensure(diagnostic["reason"] == "pass", "test_required")?;
                 evidence = preview.ok_or_else(|| invalid("stale_context"))??;
@@ -711,6 +804,7 @@ impl Context<'_, '_> {
                 let index: usize = decode(state["page"].clone())?;
                 let pages = pages(patch);
                 let count = pages.len();
+                review_pages = count;
                 ensure(
                     index < count && count <= usize::from(l.reader.turns),
                     "invalid_page",
@@ -734,6 +828,21 @@ impl Context<'_, '_> {
                 }
                 review = json!({"identity":identity,"page":index,"page_sha256":hash(page_text.as_bytes()),"review":proof("review_page",&(&identity,index,call_id,previous))?});
                 usage.reads += 1;
+            } else if v2 && diagnostic["reason"] == "pass" {
+                let (_, patch) = preview.ok_or_else(|| invalid("stale_context"))??;
+                review_pages = pages(&patch).len();
+                ensure(review_pages > 0, "invalid_page")?;
+            }
+            if v2 && diagnostic["location"].is_object() {
+                let loc: agent::v2::Location = decode(diagnostic["location"].clone())?;
+                ensure(
+                    files
+                        .iter()
+                        .find(|f| f.path == loc.path)
+                        .and_then(|f| f.text.lines().nth(loc.line.saturating_sub(1) as usize))
+                        .is_some_and(|line| loc.column as usize <= line.chars().count() + 1),
+                    "invalid_observation",
+                )?;
             }
             let mut payload = frame(scope, &inputs);
             payload["thread"] = thread.clone();
@@ -745,7 +854,36 @@ impl Context<'_, '_> {
             payload["diagnostic"] = diagnostic.clone();
             payload["review"] = review.clone();
             payload["patch"] = json!(diff_text);
+            if v2 {
+                codex::fill(&mut payload, scope, &state, files, &inputs, usage)?;
+                let future = if review["page"].is_number() {
+                    decode::<usize>(review["identity"]["pages"].clone())?
+                        .saturating_sub(decode::<usize>(review["page"].clone())? + 1)
+                } else if diagnostic["reason"] == "pass" {
+                    review_pages
+                } else {
+                    2
+                };
+                let tests = usize::from(diagnostic["reason"] != "pass");
+                ensure(
+                    self.now()?
+                        .saturating_add(codex::time_floor(scope, future + 1, tests)?)
+                        <= (l.expires as u64)
+                            .min(decode(scope["model_permit"]["expires_ms"].clone())?),
+                    "model_timeout",
+                )?;
+                let worst = completion_floor(usage, future, tests, suite.limits.output)?;
+                Limits::from_scope(scope, l.reader.turns)?.check(&worst)?;
+                ensure(
+                    usize::from(usage.turns) + future < 8
+                        && (usage.tests < 3 || diagnostic["reason"] == "pass"),
+                    "context_overflow",
+                )?;
+            }
             let wire = payload.to_string();
+            if v2 {
+                agent::v2::check_frame(&wire).map_err(invalid)?;
+            }
             ensure(
                 wire.len() <= suite.limits.input_window().map_err(invalid)?,
                 "context_overflow",
@@ -755,9 +893,15 @@ impl Context<'_, '_> {
             usage.bytes += wire.len();
             usage.actions += 1;
             usage.output_reserved += suite.limits.output;
-            let event = json!({"kind":"agent_requested","admission":proof("agent_admission",&opened)?,"permit":permit,"thread":thread,"call_id":call_id,"round":round+1,"previous":previous,
+            let mut event = json!({"kind":"agent_requested","admission":proof("agent_admission",&opened)?,"permit":permit,"thread":thread,"call_id":call_id,"round":round+1,"previous":previous,
        "wire_sha256":hash(wire.as_bytes()),"wire_bytes":wire.len(),"reads":reads,"inputs":inputs.iter().map(|p|&p.reference).collect::<Vec<_>>(),
        "draft":state["draft"],"review":review,"diagnostic":diagnostic,"edits":digest("edits",&Edits{test:suite.test.id.clone(),edits:files.clone()}).map_err(invalid)?,"requested_ms":self.now()?});
+            if v2 {
+                event["adapter"] = json!(agent::v2::PROTOCOL);
+                event["issued"] = payload["issued"].clone();
+                event["reserved"] =
+                    json!({"input":agent::v2::INPUT,"output":agent::v2::OUTPUT,"fee_micros":0});
+            }
             parts.push(Part {
                 reference: json!({"call_id":call_id}),
                 text: wire,
@@ -775,6 +919,12 @@ impl Context<'_, '_> {
             )
             .map_err(invalid)
         };
+        if matches!(step, Step::Dispatch { .. } | Step::Complete { .. }) != v2 {
+            return refuse("capability_mismatch");
+        }
+        if let Step::Dispatch { .. } = step {
+            return self.codex_dispatch(l, &pending, step, usage, parts);
+        }
         if let Step::Abort { call_id, tag } = step {
             ensure(
                 self.unresolved_agent(&l.hash)? && pending["call_id"] == call_id.as_str(),
@@ -783,12 +933,19 @@ impl Context<'_, '_> {
             verify(&json!({"aborted":call_id}), 0, tag)?;
             return Ok(json!({"kind":"agent_aborted","call_id":call_id,"thread":thread}));
         }
-        let Step::Reply {
-            response: r,
+        let parsed;
+        let (r, output_bytes, tag, fact) = if v2 {
+            parsed = self.complete(l, &pending, step, suite)?;
+            (&parsed.0, &parsed.1, &parsed.2, Some(&parsed.3))
+        } else if let Step::Reply {
+            response,
             output_bytes,
             tag,
         } = step
-        else {
+        {
+            verify(&json!(response), *output_bytes, tag)?;
+            (response, output_bytes, tag, None)
+        } else {
             return refuse("invalid_transition");
         };
         ensure(
@@ -797,10 +954,9 @@ impl Context<'_, '_> {
                 && pending["previous"] == last
                 && pending["draft"] == r.draft
                 && *output_bytes <= suite.limits.output
-                && *output_bytes >= json!(r).to_string().len(),
+                && (v2 || *output_bytes >= json!(r).to_string().len()),
             "invalid_receipt",
         )?;
-        verify(&json!(r), *output_bytes, tag)?;
         ensure(
             self.now()?
                 .saturating_sub(decode(pending["requested_ms"].clone())?)
@@ -814,13 +970,30 @@ impl Context<'_, '_> {
                 ensure(
                     (1..=16).contains(&ranges.len())
                         && ranges.iter().all(|r| {
-                            r.index < scope["optional"].as_array().map_or(0, Vec::len)
+                            r.index
+                                < scope["optional"].as_array().map_or(0, Vec::len)
+                                    + if v2 {
+                                        state["files"].as_array().map_or(0, Vec::len)
+                                    } else {
+                                        0
+                                    }
                                 && (1..=MAX_PIECE).contains(&r.limit)
                         }),
                     "source_denied",
                 )?;
                 state["phase"] = json!("read");
-                state["ranges"] = json!(ranges);
+                if v2 {
+                    let pivot = scope["optional"]
+                        .as_array()
+                        .ok_or(Error::CorruptData)?
+                        .len();
+                    let (base, draft): (Vec<_>, Vec<_>) =
+                        ranges.iter().partition(|r| r.index < pivot);
+                    state["ranges"] = json!(base);
+                    state["draft_ranges"] = json!(draft);
+                } else {
+                    state["ranges"] = json!(ranges);
+                }
             }
             Action::Apply { changes, test } => {
                 ensure(
@@ -879,7 +1052,12 @@ impl Context<'_, '_> {
                     "draft",
                     &(&l.hash, &l.fence, &plan.base, seq, &state["draft"], &files),
                 )?;
+                let known =
+                    v2.then(|| codex::known_files(&state, &pending["issued"], &base.files, &files));
                 state = json!({"phase":"test","draft":draft,"seq":seq,"files":files});
+                if let Some(known) = known {
+                    state["known_files"] = known;
+                }
                 ensure(usage.tests < suite.limits.tests, "context_overflow")?;
                 usage.actions += 1;
             }
@@ -911,9 +1089,16 @@ impl Context<'_, '_> {
             }
             Action::Stop {} => state["phase"] = json!("stopped"),
         }
-        let manifest = json!({"previous":last,"round":round+1,"thread_ref":thread,"turn":r.turn,"call_id":r.call_id,
+        let mut manifest = json!({"previous":last,"round":round+1,"thread_ref":thread,"turn":r.turn,"call_id":r.call_id,
      "development":l.hash,"fence":l.fence,"origin":origin,"permit":permit,"state":state,"wire_sha256":pending["wire_sha256"],"request":proof("agent_request",&pending)?,
      "response_sha256":hash(json!(r).to_string().as_bytes()),"output_bytes":output_bytes,"receipt":tag,"usage":usage});
+        if let Some(fact) = fact {
+            if let Step::Complete { terminal, .. } = step {
+                manifest["terminal"] = json!(terminal);
+            }
+            manifest["provider"] = fact.clone();
+            manifest["dispatch"] = json!(proof("codex_sent", &self.latest(l, "codex_sent")?)?);
+        }
         Ok(
             json!({"kind":"consumed","call_id":r.call_id,"consumed":proof("consumed",&manifest)?,"manifest":manifest}),
         )
@@ -991,6 +1176,25 @@ mod tests {
         cap.bytes -= 1;
         assert!(Limits(cap).check(&used).is_err());
     }
+    #[test]
+    fn admission_reserves_unread_diff_pages_before_dispatch() {
+        let usage = Usage {
+            reads: 5,
+            turns: 6,
+            ..Default::default()
+        };
+        let floor = completion_floor(&usage, 1, 0, 4096).unwrap();
+        assert_eq!((floor.reads, floor.turns), (6, 8));
+        assert!(Limits(floor.clone()).check(&floor).is_ok());
+        let mut cap = floor.clone();
+        cap.reads = usage.reads;
+        assert!(Limits(cap).check(&floor).is_err());
+        // Already in the final page, or still before the first passing test.
+        assert_eq!(completion_floor(&usage, 0, 0, 4096).unwrap().reads, 5);
+        assert_eq!(completion_floor(&usage, 2, 1, 4096).unwrap().reads, 6);
+        assert_eq!(completion_floor(&usage, 2, 0, 4096).unwrap().reads, 7);
+    }
+
     #[test]
     fn usage_limits_are_independent_and_inclusive() {
         let mut used = Usage {

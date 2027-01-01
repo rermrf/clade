@@ -285,7 +285,7 @@ fn native_proofs_and_recovery() {
 }
 
 // Both the source and restore destination are private to this invocation of check.ps1.
-fn restored_copy(lab: &Lab) -> Lab {
+pub(super) fn restored_copy(lab: &Lab) -> Lab {
     let data = std::env::var("CLADE_M1_TEST_DATA").unwrap();
     let name = data.strip_prefix("/var/lib/postgresql/data/").unwrap();
     assert!(
@@ -442,7 +442,7 @@ fn v11_upgrade_and_failed_staging_are_atomic() {
         .batch_execute("ALTER TABLE clade.installation DROP CONSTRAINT test_stop")
         .unwrap();
     for _ in 0..2 {
-        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 12);
+        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 13);
     }
     lab.db
         .batch_execute(

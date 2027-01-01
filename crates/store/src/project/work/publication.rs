@@ -1,6 +1,7 @@
 //! One durable marker per effect. The worker may be restarted between the
 //! marker and the response; only reconciliation can fill an existing marker.
 mod cards;
+mod permits;
 pub(super) mod route;
 use route::Route;
 pub(super) mod git;
@@ -28,6 +29,9 @@ pub struct Command {
     approval: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     previous: Option<String>,
+    #[cfg(feature = "delivery-lab")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lab: Option<permits::driver::Injection>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +98,10 @@ struct Binding {
     ci_key: String,
     review_proof: String,
     verify_proof: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merge_proof: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merge_actor: Option<u64>,
 }
 fn text(v: &Value) -> Result<&str> {
     v.as_str()
@@ -470,13 +478,10 @@ impl Context<'_, '_> {
                 json!({"reference":reference,"mode":"local","origin":s.dev["origin"],"facts":s.facts,"outbound":false}),
             );
         }
-        let permit = self.tx.query_opt(
-            "SELECT digest,expires_ms FROM clade.merge_permits WHERE workspace=$1 AND reference=$2",
-            &[&self.workspace.as_str(), &reference],
-        )?;
+        let permit = self.permit_status(reference, None)?;
         let mut v = json!({"reference":reference,"facts":s.facts,"proposal":s.proposal,"evidence":s.evidence,"outbound":false});
-        if let Some(r) = permit {
-            v["permit"] = json!({"digest":r.get::<_,&str>(0),"expires_ms":r.get::<_,i64>(1),"historical":true});
+        if let Some(p) = permit {
+            v["permit"] = p;
         }
         Ok(v)
     }
@@ -578,16 +583,26 @@ impl Store {
             "invalid_input",
         )?;
         require(
-            cmd.previous.is_none() || op == Op::Snapshot,
+            cmd.previous.is_none() || matches!(op, Op::Snapshot | Op::Check),
             "invalid_input",
         )?;
+        #[cfg(feature = "delivery-lab")]
+        if let Some(input) = &cmd.lab {
+            return self.exercise(cmd, input);
+        }
         if op == Op::Check {
+            if let Some(p) = self.publication_tx(true, |c| c.check_merge_permit(cmd))? {
+                return Ok(p);
+            }
             return self.recover(cmd);
         }
         let s = self.publication_lock(|c| {
             let s = c.state_for(&cmd.order, &cmd.reference, op)?;
             if op.purpose().is_some() {
-                c.approval(&s, cmd, op)?;
+                let card = c.approval(&s, cmd, op)?;
+                if op == Op::Authorize {
+                    require(card.consumed.is_empty(), "approval_used")?;
+                }
             }
             if matches!(op, Op::Snapshot | Op::Ci | Op::Evidence | Op::Authorize) {
                 c.submitted(&s)?;
@@ -602,7 +617,7 @@ impl Store {
                     sum("proposal", s.proposal()?)? == *previous && s.round() < 32,
                     "stale_proposal",
                 )?;
-                c.ensure_replaceable(&s.reference)?;
+                c.ensure_replaceable(&s)?;
             }
             Ok(s)
         })?;
@@ -627,8 +642,9 @@ impl Store {
                     Op::Snapshot=>{
                         if cmd.previous.is_some(){
                             require(current.proposal==s.proposal,"stale_proposal")?;
-                            c.ensure_replaceable(&s.reference)?;
+                            c.ensure_replaceable(&current)?;
                             observation["serial"]=json!(s.round()+1);
+                            c.close_application(&s.reference)?;
                             c.stop_work(&cmd.order,Purpose::Merge,"new_proposal")?;
                         }
                         let q=sum("proposal",&observation)?;
@@ -645,14 +661,7 @@ impl Store {
                         require(inserted==1 || current.evidence.as_ref()==Some(&observation),"evidence_conflict")?;
                         json!({"evidence":hash})
                     }
-                    Op::Authorize=>{
-                        let approval=c.consume(&current,cmd,op)?;
-                        let hash=sum("merge_permit",&json!({"approval":approval,"proposal":current.proposal()?,"evidence":observation}))?;
-                        let until:i64=c.tx.query_one("SELECT least((w.bundle->>'expires_at')::bigint,floor(extract(epoch FROM max(r.recorded))*1000)::bigint+900000) FROM clade.work_orders w JOIN clade.work_reviews r USING(workspace,digest) WHERE workspace=$1 AND digest=$2 GROUP BY w.bundle",&[&ws,&approval])?.get(0);
-                        require(sql_number(c.now()?)?<until,"approval_expired")?;
-                        require(c.tx.execute("INSERT INTO clade.merge_permits VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",&[&ws,&s.reference,&approval,&hash,&until,&text(&observation["q"])?])?==1,"approval_used")?;
-                        json!({"permit":hash,"expires_ms":until,"merge_sent":false})
-                    }
+                    Op::Authorize=>c.issue_permit(&current,cmd,&observation)?,
                     _=>return Err(Error::CorruptData),
                 };
                 c.note(op,&s.reference,&value)?;Ok(value)
@@ -947,17 +956,18 @@ impl Context<'_, '_> {
     fn sent(&mut self, reference: &str, op: Op) -> Result<Option<Value>> {
         Ok(self.tx.query_opt("SELECT request FROM clade.publication_intents WHERE workspace=$1 AND reference=$2 AND action=$3 AND round=CASE WHEN $3='ci' THEN (SELECT max(serial) FROM clade.proposals WHERE workspace=$1 AND reference=$2) ELSE 0 END",&[&self.workspace.as_str(),&reference,&op.name()])?.map(|r|r.get(0)))
     }
-    fn ensure_replaceable(&mut self, reference: &str) -> Result<()> {
-        let ws = self.workspace.as_str();
+    fn ensure_replaceable(&mut self, s: &State) -> Result<()> {
+        let reference = &s.reference;
+        self.succession(reference, true)?;
+        let now = self.now()?;
         require(
-            self.tx
-                .query_opt(
-                    "SELECT 1 FROM clade.merge_permits WHERE workspace=$1 AND reference=$2",
-                    &[&ws, &reference],
-                )?
-                .is_none(),
-            "approval_used",
+            s.stopped
+                || s.facts["ci"]["valid_until_ms"]
+                    .as_u64()
+                    .is_some_and(|limit| limit <= now),
+            "proposal_current",
         )?;
+        let ws = self.workspace.as_str();
         require(self.tx.query_opt("SELECT 1 FROM clade.publication_intents i LEFT JOIN clade.publication_receipts r USING(workspace,intent) WHERE workspace=$1 AND i.reference=$2 AND r.intent IS NULL",&[&ws,&reference])?.is_none(),"possibly_sent")
     }
     fn submitted(&mut self, s: &State) -> Result<()> {
