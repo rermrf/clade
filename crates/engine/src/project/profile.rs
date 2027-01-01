@@ -59,6 +59,8 @@ pub struct LockInput {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Toolchain {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processors: Option<super::processor::Suite>,
     pub image_digest: String,
     pub tools: Vec<Component>,
     pub lock_inputs: Vec<LockInput>,
@@ -148,6 +150,9 @@ impl Capabilities {
             return Err("invalid_budget");
         }
         let t = &self.toolchain;
+        if let Some(suite) = &t.processors {
+            suite.validate(self)?;
+        }
         if self.target_branch != "main"
             || !ordered(&self.targets, 16, |v| &v.id)
             || !sha256(&t.image_digest)
@@ -250,6 +255,7 @@ impl Record<Registry> {
             || p.target_branch != a.target_branch
             || p.data_class != a.data_class
             || p.toolchain.image_digest != a.toolchain.image_digest
+            || p.toolchain.processors != a.toolchain.processors
             || p.toolchain.lock_inputs != a.toolchain.lock_inputs
             || !p
                 .toolchain

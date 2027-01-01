@@ -1,0 +1,40 @@
+#!/usr/local/bin/node
+// Synthetic one-shot protocol oracle. No compiler inputs or unrequested text.
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const p=JSON.parse(fs.readFileSync(0,'utf8')).params.input[0].text;
+assert.equal(process.getuid(),1000);assert.deepEqual(fs.readdirSync('/work'),[]);
+if(p.split('\n')[0].includes("test:'rust-cli-pool-test-v2'")){
+  const input=Buffer.from(p), files=new Map();
+  let pos=input.indexOf(10);
+  while(pos<input.length){
+    assert.equal(input[pos],10);
+    const next=input.indexOf(10,pos+1);assert.ok(next>pos);
+    const ref=JSON.parse(input.subarray(pos+1,next).toString());
+    const [start,end]=ref.byte_range;
+    pos=next+1+end-start;
+    if(ref.source.kind!=='code')continue;
+    const path=ref.source.path;
+    assert.ok(['src/main.rs','tests/cli.rs'].includes(path));
+    const prev=files.get(path)||'';
+    assert.equal(Buffer.byteLength(prev),start);
+    files.set(path,prev+input.subarray(next+1,pos).toString());
+  }
+  assert.equal(pos,input.length);
+  const main=files.get('src/main.rs'),tests=files.get('tests/cli.rs');
+  assert.ok(main.includes('if args.is_empty() {') && tests.includes('fn success('));
+  const edits=[
+    {path:'src/main.rs',text:main.replace('if args.is_empty() {','if args.is_empty() || (args.len() == 1 && args[0] == "--banner") {')},
+    {path:'tests/cli.rs',text:tests+'\n#[test]\nfn explicit_banner_matches_default() { assert_eq!(success(&["--banner"]), success(&[])); }\n'}
+  ];
+  process.stdout.write(JSON.stringify({test:'rust-cli-pool-test-v2',edits}));
+  return;
+}
+for(const denied of ['PRIVATE-COMPILE','MODEL-UNREQUESTED','suite_test.go','suite.rs','node-test-v1'])assert.ok(!p.includes(denied));
+assert.ok(p.includes('function-to-change') && p.includes('READ-ME'));
+const rust=p.includes("test:'rust-workspace-test-v2'");
+assert.ok(rust || p.includes("test:'go-test-v2'"));
+process.stdout.write(JSON.stringify(rust?{test:'rust-workspace-test-v2',edits:[
+ {path:'src/catalog/search.rs',text:'pub fn find() -> i32 { crate::test::answer() }\n'},
+ {path:'src/catalog/test.rs',text:'pub fn answer() -> i32 { 42 }\n'}]}:{test:'go-test-v2',edits:[
+ {path:'src/catalog/search.go',text:'package catalog\nfunc Find() int {return answer()}\n'},
+ {path:'src/catalog/test.go',text:'package catalog\nfunc answer() int {return 42}\n'}]}));

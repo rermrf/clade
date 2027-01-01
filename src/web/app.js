@@ -332,11 +332,19 @@ async function openWork(key) {
     root.append(el('h2',b.scope.editor?'隔离编辑 · 仅封存候选':'只读上下文 · 本机录制'),el('p','设备：'+reader.devices.join('、')+'；最多 '+reader.turns+' 轮。仅必需资料是执行约束。'));
     if (b.scope.editor) {
       const e=b.scope.editor;
+      if(e.toolchain.processors){
+        const p=e.toolchain.processors;
+        root.append(el('h3','受控处理器 · '+p.test.id),el('p','只允许声明的执行入口。编译器读取权限不会授予模型。'));
+        for(const [title,paths] of [['模型可读',b.scope.ranges.read],['编译输入',b.scope.ranges.compile]]){
+          const pre=el('pre',paths.join('\n'));pre.tabIndex=0;
+          root.append(el('h3',title+' · '+paths.length),pre);
+        }
+      }
       root.append(el('p','仅限结构化编辑和登记自测；自测不是独立验收。'),el('pre',JSON.stringify({model:e.model_image,toolchain:e.toolchain,writes:e.writes},null,2)));
     }
     for (const item of b.scope.optional) {
       const src=item.source;
-      const label=src.kind==='section'?src.document.id+'@'+src.document.revision+' / '+src.sid:'旧版附录 '+src.run;
+      const label=src.kind==='code'?'源码 '+src.path:src.kind==='section'?src.document.id+'@'+src.document.revision+' / '+src.sid:'旧版附录 '+src.run;
       root.append(el('p',(item.class==='historical'?'历史 · ':'参考 · ')+label+' · 字节 ['+item.byte_range.join(', ')+')','path'));
     }
   }

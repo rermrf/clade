@@ -4,7 +4,7 @@ use clade_engine::project::candidate::hash;
 use std::path::Path;
 const OWNER: &[&str] = &["baseline", "-"];
 const B: &str = "62ca0ce74730c6448dd3e7a398d3846b964cd7e2";
-fn stage(lab: &Lab, dir: &Path, base: Value, source: &str) -> Value {
+pub(super) fn stage(lab: &Lab, dir: &Path, base: Value, source: &str) -> Value {
     let mut cmd = lab.command(CLI);
     cmd.env("CLADE_BASELINE_REPO", dir);
     lab.invoke_command(cmd,OWNER,Some(json!({"op":"stage","repo_id":"local-books","source_ref":source,"base":base,"policy":{"max_bytes":4194304,"max_objects":4096,"page_size":32,"storage_bytes":16777216,"grace_seconds":1}})),None)
@@ -16,7 +16,7 @@ fn lifecycle(lab: &Lab, r: &Value, op: &str, expected: Option<&str>) -> Value {
     }
     lab.invoke(OWNER, Some(command), expected)
 }
-fn pin(r: &Value) -> Value {
+pub(super) fn pin(r: &Value) -> Value {
     let mut a = parse(AUTH);
     let mut reader = parse(include_str!("../../../fixtures/m5-5/reader.json"));
     reader["capability"] = parse(include_str!("../../../fixtures/m5-5/editor-cap.json"));

@@ -1,0 +1,8 @@
+{
+  "repository": "catalog",
+  "pool": "books",
+  "tool": "codex",
+  "mode": "edit",
+  "model": "structured-json-v2",
+  "platform": "linux-amd64"
+}

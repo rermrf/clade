@@ -17,7 +17,18 @@ impl Context<'_, '_> {
         let last=self.tx.query_opt("SELECT (result#>>'{reference,byte_range,1}')::bigint FROM clade.context_requests
             WHERE workspace=$1 AND digest=$2 AND epoch=$3 AND result->>'kind'='issued' AND result#>'{reference,source}'=$4 ORDER BY seq DESC LIMIT 1",
             &[&self.workspace.as_str(),&l.hash,&l.fence.epoch,&json!(source)])?;
-        if offset != last.map_or(start, |r| r.get::<_, i64>(0) as usize) || offset >= end {
+        let initial = if matches!(source, Selection::Code { .. } | Selection::Draft { .. }) {
+            offset
+        } else {
+            start
+        };
+        let cursor = last.map_or(initial, |r| r.get::<_, i64>(0) as usize);
+        let code = matches!(source, Selection::Code { .. } | Selection::Draft { .. });
+        if (!code && offset != cursor)
+            || (code && offset < cursor)
+            || offset >= end
+            || !whole.text.is_char_boundary(offset - start)
+        {
             return refuse("invalid_range");
         }
         let mut until = end.min(offset + limit.min(remaining));

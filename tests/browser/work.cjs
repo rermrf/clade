@@ -142,7 +142,8 @@ async function readOnly(p) {
 async function main() {
   const reader=process.env.CLADE_PG_DATABASE==='work_context';
   const publishing=['work_missing','work_frozen','work_native','work_wide','work_publish','work_renew','work_reconcile','work_elapsed'].includes(process.env.CLADE_PG_DATABASE);
-  const editor=publishing || process.env.CLADE_PG_DATABASE==='work_editor';
+  const processed=['work_sources','work_processors','work_compile','work_failure'].includes(process.env.CLADE_PG_DATABASE);
+  const editor=processed || publishing || process.env.CLADE_PG_DATABASE==='work_editor';
   if (!reader && !editor) assert.equal(process.env.CLADE_PG_DATABASE,'work_browser');
   if(publishing)process.env.CLADE_PUBLICATION_READ=require('node:crypto').randomBytes(32).toString('hex');
   const server=spawn(cli,['serve'],{stdio:['ignore','ignore','pipe'],windowsHide:true,timeout:editor?240000:180000});
@@ -170,6 +171,9 @@ async function main() {
     };
     if(editor){
       const sign=async()=>{await three('develop');await vote(chair,'develop');};
+      if(processed){
+        await require('./processors.cjs')({url,get,apply,sign,project,open,chair});return;
+      }
       if(publishing){
         await require('./publication.cjs')({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,three,clickSign,vote,challenge});
         return;
@@ -389,4 +393,4 @@ async function main() {
     console.log('PASS: replacement, withdrawal, delayed ceremony, authority expiry, independent historical rollback, account/plan/access revocation');
   } finally {server.kill();await browser?.close();answers.close();process.stdin.destroy();}
 }
-main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate|publication)\.cjs:\d+:\d+/g));process.exitCode=1;});
+main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate|publication|processors)\.cjs:\d+:\d+/g));process.exitCode=1;});

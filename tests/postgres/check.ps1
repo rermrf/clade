@@ -1,13 +1,25 @@
 # All suites run in a disposable Compose project, never in the dev database.
 [CmdletBinding()]
 param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
+    [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$GoImage,
+    [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$RustImage,
+    [switch]$CladeCheckout, [switch]$Offline,
     [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker, [switch]$NativeHandoff,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$PeerImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$EditorImage,
+    [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$ProcessorEditorImage,
+    [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$ProcessorRustImage,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')][string]$Peer)
 if (@($M1,$M2,$M3,$M4,$M5 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
 if ($EditorImage -and !$PeerDocker) { throw 'EditorImage requires -PeerDocker' }
 if ($PeerImage -and !$PeerDocker) { throw 'PeerImage requires -PeerDocker' }
+if (($ProcessorEditorImage -or $ProcessorRustImage) -and (!$PeerDocker -or !$ProcessorEditorImage -or !$ProcessorRustImage)) {
+    throw 'Both processor IDs and -M4 -Handoff -PeerDocker are required'
+}
+if ($GoImage -and $RustImage) { throw 'Select one processor image' }
+if ($CladeCheckout -and (!$M3 -or !$RustImage)) {throw 'CladeCheckout requires standalone -M3 -RustImage'}
+$processorImage = if ($RustImage) { $RustImage } else { $GoImage }
+if ($processorImage -and (!$M3 -or $ContextIndex -or $NativeHandoff)) {throw 'Processor image requires standalone -M3'}
 if ($NativeHandoff -and (!$M3 -or $ContextIndex)) { throw 'NativeHandoff requires -M3 without -ContextIndex' }
 if ($ContextIndex -and !$M3) { throw 'ContextIndex requires -M3' }
 if ($Handoff -and !$M4) { throw 'Handoff requires -M4' }
@@ -34,6 +46,7 @@ $settings = @{
     CLADE_PG_PASSWORD = $password
     CLADE_PG_PORT = $port
 }
+if ($Offline) { $settings.CARGO_NET_OFFLINE = 'true' }
 if ($M1 -or $M2 -or $M3 -or $M4 -or $M5) {
     $settings.CLADE_M1_TEST_PORT = $port
     $settings.CLADE_M1_TEST_PASSWORD = $password
@@ -54,12 +67,23 @@ if ($M4) {
     $settings.CLADE_M4_HANDOFF = if ($Handoff) { 'yes' } else { '' }
 }
 if ($M3) {
+    $settings.CLADE_G2_PROCESSORS = if ($CladeCheckout) {'clade'} elseif ($GoImage) { 'go' } elseif ($RustImage) { 'rust' } else { '' }
+    $settings.CLADE_RUST_POOL_IMAGE = if ($CladeCheckout) {$RustImage.Substring(7)} else {''}
     $settings.CLADE_M4_HANDOFF = if ($NativeHandoff) { 'yes' } else { '' }
     $settings.CLADE_DOCKER_ENDPOINT=$endpoint
     $settings.CLADE_MODEL_IMAGE=''
     $settings.CLADE_TEST_IMAGE=''
 }
 if ($PeerDocker) {
+    $processorIds = @()
+    $settings.CLADE_G2_PROCESSORS=''
+    if ($ProcessorRustImage) {
+        $processorIds = @($ProcessorEditorImage,$ProcessorRustImage)
+        foreach ($key in $processorIds) {
+            $found=docker --host $endpoint image inspect --format '{{.Id}}' $key
+            if ($LASTEXITCODE -or $found -cne $key) {throw 'Missing exact G2 peer image'}
+        }
+    }
     $editorSource=if ($EditorImage) { $EditorImage } else { 'clade-editor:offline' }
     $editorId=docker --host $endpoint image inspect --format '{{.Id}}' $editorSource
     if ($LASTEXITCODE -or $editorId -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing trusted editor fixture' }
@@ -121,7 +145,7 @@ try {
     }
     $services = @('postgres')
     if ($M5) {
-        docker --context $context build --load -t "clade-m5:$name" ./fixtures/m5
+        docker --context $context build --network=none --pull=false --load -t "clade-m5:$name" ./fixtures/m5
         if ($LASTEXITCODE) { throw 'Delivery lab build failed' }
         $builtDelivery = $true
         $services += 'delivery'
@@ -149,7 +173,7 @@ try {
         $services += 'peer'
     }
     if ($M4) {
-        if ($PeerDocker) {
+        if ($PeerDocker -or $Offline) {
             # Never fetch tools or replace the shared tag during a privileged rehearsal.
             docker --host $endpoint image inspect clade-executor:0.180.0 --format '{{.Id}}'
         } else {
@@ -159,12 +183,16 @@ try {
         $services += 'model'
     }
     if ($M2 -or $ContextIndex) {
-        docker --context $context build --load -t clade-lance:0.40.0-v1 ./infra/lance
+        if ($Offline) {
+            docker --host $endpoint image inspect clade-lance:0.40.0-v1 --format '{{.Id}}'
+        } else {
+            docker --context $context build --load -t clade-lance:0.40.0-v1 ./infra/lance
+        }
         if ($LASTEXITCODE) { throw 'Cannot build Lance SDK' }
         $services += 'lance'
     }
     $pull = @()
-    if ($PeerDocker) { $pull = @('--pull','never') }
+    if ($PeerDocker -or $Offline) { $pull = @('--pull','never') }
     docker @compose up @pull --no-build --wait --wait-timeout 60 @services
     if ($LASTEXITCODE) { throw 'Compose services failed to start' }
 
@@ -175,13 +203,25 @@ try {
             $previous.CLADE_M4_EXECUTOR_ID = $env:CLADE_M4_EXECUTOR_ID
             $env:CLADE_M4_EXECUTOR_ID = docker --host $endpoint image inspect clade-executor:0.180.0 --format '{{.Id}}'
             if ($LASTEXITCODE -or $env:CLADE_M4_EXECUTOR_ID -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing executor image ID' }
-            node tests/browser/docker-peer.cjs $name $peerId $linuxAgent $linuxCheck
+            node tests/browser/docker-peer.cjs $name $peerId $linuxAgent $linuxCheck @processorIds
             if ($LASTEXITCODE) { throw 'Peer setup or isolation check failed' }
         }
         $env:CLADE_MODEL_NETWORK=docker --host $endpoint network inspect --format '{{.Id}}' "${name}_execution"
         if ($LASTEXITCODE -or $env:CLADE_MODEL_NETWORK -notmatch '^[a-f0-9]{64}$') { throw 'Missing isolated test network' }
         cargo build --locked --target-dir target/m1-integration -p clade-runner
         if ($LASTEXITCODE) { throw 'Runner build failed' }
+        if ($PeerDocker -and $ProcessorRustImage) {
+            $env:CLADE_G2_PROCESSORS='peer'
+            $env:CLADE_MODEL_IMAGE=$ProcessorEditorImage.Substring(7)
+            $env:CLADE_TEST_IMAGE=$ProcessorRustImage.Substring(7)
+            $out=@("docker:$peerId" | cargo test --locked --offline --target-dir target/m1-integration -p clade --test postgres_m3 -- work::processors::registered_processing --exact --ignored --nocapture --test-threads=1)
+            $status=$LASTEXITCODE
+            Write-Output $out
+            if ($status -or !($out -cmatch 'PASS: G2 processor handoff ') -or !($out -cmatch 'PASS independent H=') -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'G2 handoff evidence missing'}
+            $env:CLADE_G2_PROCESSORS=''
+            $env:CLADE_MODEL_IMAGE=$settings.CLADE_MODEL_IMAGE
+            $env:CLADE_TEST_IMAGE=$settings.CLADE_TEST_IMAGE
+        }
         cargo test --locked --target-dir target/m1-integration -p clade-runner --lib -- --ignored --nocapture --test-threads=1
         if ($LASTEXITCODE) { throw 'Executor isolation failed' }
         # Only this invocation's explicit argument can opt in to SSH. An
@@ -217,7 +257,12 @@ try {
     if ($M3) {
         $testImage=docker --host $endpoint image inspect node:22-bookworm-slim --format '{{.Id}}'
         if ($LASTEXITCODE -or $testImage -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing local Node test image' }
-        docker --context $context build --network=none --pull=false --load -t "clade-editor:$name" ./fixtures/m5-5/editor
+        $editorPath = if ($processorImage) {'./fixtures/m5-5/processors'} else {'./fixtures/m5-5/editor'}
+        if ($processorImage) {
+            $testImage=docker --host $endpoint image inspect $processorImage --format '{{.Id}}'
+            if ($LASTEXITCODE -or $testImage -cne $processorImage) { throw 'Missing exact offline processor' }
+        }
+        docker --context $context build --network=none --pull=false --load -t "clade-editor:$name" $editorPath
         if ($LASTEXITCODE) { throw 'Editor build failed' }
         $builtEditor=$true
         $modelImage=docker --host $endpoint image inspect "clade-editor:$name" --format '{{.Id}}'
@@ -226,6 +271,14 @@ try {
         $env:CLADE_TEST_IMAGE=$testImage.Substring(7)
         cargo build --locked --target-dir target/m1-integration -p clade-runner
         if ($LASTEXITCODE) { throw 'Reader build failed' }
+        if ($processorImage) {
+            $out=@(cargo test --locked --target-dir target/m1-integration --test postgres_m3 -- work::processors::registered_processing --exact --ignored --nocapture --test-threads=1)
+            $status=$LASTEXITCODE
+            Write-Output $out
+            $language = if ($CladeCheckout) { 'Clade' } elseif ($RustImage) { 'Rust' } else { 'Go' }
+            if ($status -or !($out -cmatch "PASS: G2 isolated $language ") -or !($out -cmatch 'PASS independent H=') -or !($out -cmatch '^test result: ok\. 1 passed; 0 failed;')) {throw 'Processor evidence missing'}
+            return
+        }
         if ($NativeHandoff) {
             Invoke-NativeHandoff 'local'
             return

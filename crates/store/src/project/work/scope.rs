@@ -100,6 +100,23 @@ impl Authority {
         {
             return refuse("baseline_mismatch");
         }
+        let suite = &reg.body.allowed.toolchain.processors;
+        if self
+            .reader
+            .as_ref()
+            .is_some_and(|r| r.capability.model.as_str() == clade_engine::project::processor::MODEL)
+            != suite.is_some()
+        {
+            return refuse("capability_mismatch");
+        }
+        if let Some(set) = suite
+            && (self.baseline.is_none()
+                || self.model_image.as_ref() != Some(&set.model.image_digest)
+                || self.compile.as_ref() != Some(&set.compile)
+                || self.verify.handler != set.verify.component())
+        {
+            return refuse("invalid_processors");
+        }
         if self.baseline.is_some()
             && (reg
                 .body
@@ -109,11 +126,12 @@ impl Authority {
                 .any(|h| h.stage == Stage::Candidate && h.component != self.verify.handler)
                 || self.compile.as_ref().is_none_or(|paths| {
                     paths.is_empty()
-                        || paths.len() > 64
+                        || paths.len() > if suite.is_some() { 1024 } else { 64 }
                         || !paths.windows(2).all(|p| p[0] < p[1])
-                        || paths
-                            .iter()
-                            .any(|p| !portable(p) || !covers(&reg.body.allowed.read_rules, p))
+                        || paths.iter().any(|p| {
+                            !portable(p)
+                                || (suite.is_none() && !covers(&reg.body.allowed.read_rules, p))
+                        })
                 }))
         {
             return refuse("invalid_authority");
@@ -422,39 +440,43 @@ impl Context<'_, '_> {
                     budget: cap.budgets.clone(),
                 };
                 plan.verify(base).map_err(invalid)?;
-                let inputs = base
-                    .files
-                    .iter()
-                    .filter(|f| portable(&f.path) && covers(&plan.allowed_reads, &f.path))
-                    .collect::<Vec<_>>();
-                if inputs.len() > 32 {
-                    return refuse("invalid_checkout");
-                }
-                for file in inputs {
-                    scope["mandatory"].as_array_mut().ok_or(Error::CorruptData)?.push(json!({"source":"baseline","path":file.path,"reason":"code","byte_range":[0,file.text.len()],"sha256":hash(file.text.as_bytes())}));
-                }
-                if plan.snapshot.is_some() {
-                    let paths = base
+                if plan.controlled() {
+                    self.project_sources(&mut scope, &plan, base)?;
+                } else {
+                    let inputs = base
                         .files
                         .iter()
                         .filter(|f| portable(&f.path) && covers(&plan.allowed_reads, &f.path))
-                        .map(|f| &f.path)
-                        .chain(
-                            plan.writes
-                                .iter()
-                                .filter(|w| !base.files.iter().any(|f| f.path == w.path))
-                                .map(|w| &w.path),
-                        )
-                        .collect::<std::collections::BTreeSet<_>>();
-                    // One mount in G1. Refuse a different compile projection rather
-                    // than silently granting the test process all readable paths.
-                    let allowed: Vec<String> = paths.into_iter().cloned().collect();
-                    if a.compile.as_ref() != Some(&allowed) {
-                        return refuse("unsupported_capability");
+                        .collect::<Vec<_>>();
+                    if inputs.len() > 32 {
+                        return refuse("invalid_checkout");
                     }
-                    plan.allowed_reads = allowed.clone();
-                    scope["allowed_reads"] = json!(allowed);
-                    scope["ranges"] = json!({"preserve":plan.snapshot,"checkout":allowed,"read":allowed,"compile":a.compile,"write":plan.writes});
+                    for file in inputs {
+                        scope["mandatory"].as_array_mut().ok_or(Error::CorruptData)?.push(json!({"source":"baseline","path":file.path,"reason":"code","byte_range":[0,file.text.len()],"sha256":hash(file.text.as_bytes())}));
+                    }
+                    if plan.snapshot.is_some() {
+                        let paths = base
+                            .files
+                            .iter()
+                            .filter(|f| portable(&f.path) && covers(&plan.allowed_reads, &f.path))
+                            .map(|f| &f.path)
+                            .chain(
+                                plan.writes
+                                    .iter()
+                                    .filter(|w| !base.files.iter().any(|f| f.path == w.path))
+                                    .map(|w| &w.path),
+                            )
+                            .collect::<std::collections::BTreeSet<_>>();
+                        // One mount in G1. Refuse a different compile projection rather
+                        // than silently granting the test process all readable paths.
+                        let allowed: Vec<String> = paths.into_iter().cloned().collect();
+                        if a.compile.as_ref() != Some(&allowed) {
+                            return refuse("unsupported_capability");
+                        }
+                        plan.allowed_reads = allowed.clone();
+                        scope["allowed_reads"] = json!(allowed);
+                        scope["ranges"] = json!({"preserve":plan.snapshot,"checkout":allowed,"read":allowed,"compile":a.compile,"write":plan.writes});
+                    }
                 }
                 scope["editor"] = json!(plan);
             }

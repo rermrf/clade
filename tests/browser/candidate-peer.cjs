@@ -1,7 +1,7 @@
 // V10 and G1 acceptance. Only synthetic device frames go through the M4 relay.
 const {Peer,checkPair,selection}=require('./handoff.cjs');
 const {setTimeout:sleep}=require('node:timers/promises');
-const {randomUUID}=require('node:crypto');
+const {randomUUID,createHash}=require('node:crypto');
 const assert=require('node:assert/strict');
 function mode(args,native){
   const alias=selection(args);
@@ -28,20 +28,21 @@ async function cut(peer,packet){
   const result=await peer.read();
   assert.equal(result.kind,'dropped');assert.equal(result.seq,packet.seq);
 }
-module.exports=async({url,a,b,get,poll,daemon,native})=>{
+module.exports=async({url,a,b,get,poll,daemon,native,processed=false})=>{
   const {alias,dual,schema}=mode(process.argv.slice(2),native);
+  if(processed)assert.ok(dual && native==='sha1' && poll.op==='processor.poll');
   const format=native||'sha256';
   const other=native?'clade.device.v2':'clade.device.v3';
   assert.match(url,/^http:\/\/localhost:\d+$/);
   process.env.CLADE_TEST_AGENT=daemon;
   const peers=[];let failure;
   const ask=async peer=>{
-    peer.send('edit',{model_image:poll.model_image,test_image:poll.test_image,native});
+    peer.send('edit',{model_image:poll.model_image,test_image:poll.test_image,native,processors:poll.processors});
     const p=await peer.read();assert.equal(p.kind,'request');
     assert.equal(p.request.schema,schema);assert.deepEqual(p.request.command,poll);
     return p;
   };
-  async function capture(peer,grant){
+  async function capture(peer,grant,interrupt=false){
     assert.equal(grant.schema,schema);
     if(native){
       assert.equal(grant.editor.snapshot.schema,2);
@@ -49,7 +50,7 @@ module.exports=async({url,a,b,get,poll,daemon,native})=>{
       assert.deepEqual(grant.editor.snapshot.base,grant.editor.base);
       assert.deepEqual(grant.editor.snapshot.base_tree,grant.editor.base_tree);
     }else assert.equal(grant.editor.snapshot,undefined);
-    const sent={},containers=new Map();let remaining=grant.remaining_ms;
+    const sent={},containers=new Map();let remaining=grant.remaining_ms,usage;
     for(let n=0;n<32;n++){
       const p=await peer.read();
       if(p.kind==='exit')throw Error('candidate runner stopped: '+p.result?.error);
@@ -62,6 +63,14 @@ module.exports=async({url,a,b,get,poll,daemon,native})=>{
         assert.equal(p.live.image,'sha256:'+poll[role+'_image']);
         if(containers.has(role))assert.equal(containers.get(role),p.live.id);
         containers.set(role,p.live.id);
+      }
+      if(processed && op==='test.observed'){
+        const {observation}=p.request.command;
+        assert.equal(observation.exit,0);assert.equal(observation.reason,'pass');
+        assert.equal(observation.invocation,sent['test.running'].command.invocation);
+        assert.equal(observation.processor.image_digest,poll.test_image);
+        assert.equal(containers.size,2);
+        if(interrupt)return {sent,remaining,usage,seal:p,containers:[...containers.values()]};
       }
       if(op==='candidate.seal'){
         assert.equal(containers.size,2);assert.notEqual(containers.get('model'),containers.get('test'));
@@ -76,14 +85,24 @@ module.exports=async({url,a,b,get,poll,daemon,native})=>{
       assert.notEqual(op,'candidate.failed');
       if(native && op==='context.turn'){
         assert.doesNotMatch(p.request.command.wire,/UNREAD-CONTENT|\.gitignore/);
+        if(processed){
+          assert.doesNotMatch(p.request.command.wire,/PRIVATE-COMPILE|MODEL-UNREQUESTED|suite\.rs/);
+          assert.match(p.request.command.wire,/READ-ME/);
+        }
       }
       sent[op]=p.request;
-      remaining=(await peer.forward(p)).remaining_ms;
+      const event=await peer.forward(p);
+      remaining=event.remaining_ms;usage=event.usage;
     }
     throw Error('candidate peer frame budget');
   }
-  async function tree(peer,grant){
+  async function tree(peer,grant,observation){
     peer.send('candidate-tree');const v=await peer.read();
+    if(processed){
+      const key=createHash('sha256').update(observation.invocation).digest('hex');
+      assert.equal(observation.log_ref,key);
+      assert.deepEqual(v.proof,{log_ref:key,log_sha256:observation.log_sha256});
+    }
     return verifyTree(v,grant,native);
   }
   try {
@@ -103,18 +122,30 @@ module.exports=async({url,a,b,get,poll,daemon,native})=>{
     const i=grants.findIndex(v=>v.kind==='leased');assert.notEqual(i,-1);
     const old=peers[i],next=peers[1-i],first=grants[i];
     assert.equal(grants[1-i].idle,true);assert.equal((await next.read()).result.idle,true);
-    const lost=await capture(old,first);
+    // For G2 cut both attempts before forwarding the first observation.
+    // The server must close the running reservation exactly once on reclaim.
+    const lost=await capture(old,first,processed);
     await cut(old,lost.seal);
     const retry=await old.read();assert.deepEqual(retry.request,lost.seal.request);
     await cut(old,retry);
     const exit=await old.read();assert.equal(exit.code,2);assert.equal(exit.result.error,'transport_error');
-    const expected=await tree(old,first);assert.equal(get().status,'collecting');
+    const expected=await tree(old,first,lost.seal.request.command.observation);assert.equal(get().status,processed?'context_ready':'collecting');
     assert.ok(lost.remaining>0 && lost.remaining<=30000);await sleep(lost.remaining+200);
     assert.equal(get().status,'expired');
     const second=await next.forward(await ask(next));
     assert.equal(second.fence.epoch,first.fence.epoch+1);assert.notEqual(second.fence.instance,first.fence.instance);
     assert.equal(second.expires,first.expires);assert.equal(second.usage.turns,1);
     assert.equal(second.development,first.development);assert.deepEqual(second.editor,first.editor);
+    if(processed){
+      assert.equal(second.usage.tests,1);assert.equal(second.usage.output_reserved,16384);
+      assert.equal(lost.usage.actions,4);assert.equal(lost.usage.tokens,Buffer.byteLength(lost.sent['context.turn'].command.wire));
+      assert.equal(lost.usage.bytes,first.usage.bytes+7);
+      assert.equal(second.usage.bytes,lost.usage.bytes+first.usage.bytes);
+      for(const key of ['tokens','actions'])assert.equal(second.usage[key],lost.usage[key]);
+      const interrupted=get().context.map(c=>c.event).filter(e=>e.kind==='test_interrupted');
+      assert.equal(interrupted.length,1);assert.equal(interrupted[0].reason,'expired');
+      assert.equal(interrupted[0].invocation,lost.seal.request.command.observation.invocation);
+    }
     const current=await capture(next,second), before=get();
     assert.equal(new Set([...lost.containers,...current.containers]).size,4);
     const seal=current.seal.request;
@@ -125,7 +156,8 @@ module.exports=async({url,a,b,get,poll,daemon,native})=>{
     assert.equal(stalePoll.status,400);assert.deepEqual(stalePoll.body,{error:'stale_attempt'});
     const fresh=await old.exchange({...requests[i].request,id:randomUUID()});
     assert.equal(fresh.status,200);assert.deepEqual(fresh.body,{result:{idle:true}});
-    for(const req of [lost.sent['candidate.edited'],lost.sent['candidate.part'],lost.seal.request]){
+    const late=processed?['context.read','test.request','test.running']:['candidate.part'];
+    for(const req of [lost.sent['candidate.edited'],...late.map(op=>lost.sent[op]),lost.seal.request]){
       for(const id of [req.id,randomUUID()]){
         const r=await old.exchange({...req,id});assert.equal(r.status,400);assert.deepEqual(r.body,{error:'stale_attempt'});
       }
@@ -142,7 +174,7 @@ module.exports=async({url,a,b,get,poll,daemon,native})=>{
     assert.match(ok.reference,/^[a-f0-9]{64}$/);assert.match(ok.diff_digest,/^[a-f0-9]{64}$/);
     assert.equal(ok.schema,schema);assert.deepEqual(ok.candidate_tree,{algorithm:format,value:expected});
     const done=await next.read();assert.equal(done.code,0);assert.equal(done.result.reference,ok.reference);
-    assert.equal(await tree(next,second),expected);assert.equal(ok.candidate_tree.value,expected);
+    assert.equal(await tree(next,second,current.sent['test.observed']?.command.observation),expected);assert.equal(ok.candidate_tree.value,expected);
     const final=get();assert.equal(final.status,'sealed');assert.equal(final.change_set.record.body.device,next.name);
     assert.equal(final.change_set.digest,ok.reference);
     assert.equal(final.change_set.record.schema,native?2:1);
@@ -151,6 +183,14 @@ module.exports=async({url,a,b,get,poll,daemon,native})=>{
     assert.equal(done.result.instance,second.fence.instance);assert.equal(done.result.status,'sealed');
     assert.deepEqual(final.change_set.record.body.fence,second.fence);
     assert.equal(final.context.filter(x=>x.event.kind==='sealed').length,1);
+    if(processed){
+      assert.equal(ok.usage.tests,2);assert.equal(ok.usage.output_reserved,32768);
+      assert.equal(ok.usage.bytes,second.usage.bytes+7);assert.equal(ok.usage.actions,lost.usage.actions+4);
+      assert.equal(ok.usage.tokens,lost.usage.tokens+Buffer.byteLength(current.sent['context.turn'].command.wire));
+      assert.equal(ok.usage.turns,2);assert.equal(ok.usage.reads,2*(first.usage.reads+1));
+      assert.deepEqual(final.context.map(c=>c.event.kind).filter(k=>k.startsWith('test_')),
+        ['test_reserved','test_running','test_interrupted','test_reserved','test_running','test_observed']);
+    }
     for(const [peer,grant] of [[old,first],[next,second]]){
       peer.send('verified',{instance:grant.fence.instance});
       assert.deepEqual(await peer.read(),{kind:'verified',instance:grant.fence.instance});

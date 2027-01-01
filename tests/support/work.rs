@@ -14,6 +14,8 @@ mod candidate;
 mod context;
 #[path = "work/native.rs"]
 mod native;
+#[path = "work/processors.rs"]
+mod processors;
 #[path = "work/publication.rs"]
 mod publication;
 
@@ -33,6 +35,9 @@ struct Lab {
 }
 impl Lab {
     fn new(name: &'static str) -> Self {
+        Self::configured(name, None)
+    }
+    fn configured(name: &'static str, config: Option<&processors::Config>) -> Self {
         assert!(
             name.starts_with("work_") && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
         );
@@ -73,6 +78,9 @@ impl Lab {
         ) {
             publication::configure(&mut registry, &mut vector);
         }
+        if let Some(config) = config {
+            config.registry(&mut registry, &mut vector);
+        }
         let mut lab = Self {
             name,
             db: database(name),
@@ -84,8 +92,14 @@ impl Lab {
             include_str!("../../fixtures/m5-5/idea.json"),
             include_str!("../../fixtures/m5-5/design.json"),
         ] {
+            let mut msg = parse(doc);
+            if let Some(cfg) = config
+                && msg["op"] == "design"
+            {
+                msg["payload"]["draft"]["paths"] = json!(cfg.design);
+            }
             assert_eq!(
-                lab.invoke(&["apply", "-"], Some(parse(doc)), None)["status"],
+                lab.invoke(&["apply", "-"], Some(msg), None)["status"],
                 "draft"
             );
         }
@@ -108,9 +122,17 @@ impl Lab {
         ) {
             candidate::configure(&mut profile);
         }
+        if config.is_some() {
+            profile = lab.registry["body"]["allowed"].clone();
+        }
         profile["policy_ref"] = current["reference"].clone();
         let profile = lab.contract("profile", profile);
         let mut acceptance = vector["acceptance"]["body"].take();
+        if config.is_some() {
+            acceptance["design"] = lab
+                .query("show", json!({"document":acceptance["design"]["doc"]}))["revision_ref"]
+                .clone();
+        }
         acceptance["profile"] = profile.clone();
         let spec = lab.contract("acceptance", acceptance);
         let mut plan = parse(include_str!("../../fixtures/m5-5/plan.json"));
@@ -126,6 +148,12 @@ impl Lab {
         let mut cmd = isolated(program);
         cmd.env_remove("CLADE_FIXTURE_FORMAT");
         if matches!(self.name, "work_native" | "work_frozen" | "work_missing") {
+            cmd.env("CLADE_FIXTURE_FORMAT", "sha1");
+        }
+        if matches!(
+            self.name,
+            "work_sources" | "work_processors" | "work_compile" | "work_failure"
+        ) {
             cmd.env("CLADE_FIXTURE_FORMAT", "sha1");
         }
         if self.name == "work_wide" {
@@ -539,8 +567,14 @@ impl Lab {
         self.browser_with_peer(None);
     }
     fn browser_with_peer(&mut self, peer: Option<&str>) {
+        self.drive_browser(peer, None);
+    }
+    fn drive_browser(&mut self, peer: Option<&str>, source: Option<&std::path::Path>) {
         use std::io::{BufRead, BufReader};
         let mut node = self.command("node");
+        if let Some(dir) = source {
+            node.env("CLADE_G2_REPO", dir);
+        }
         let cache = tempfile::tempdir().unwrap();
         if matches!(
             self.name,
@@ -649,6 +683,13 @@ impl Lab {
             writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
         }
         assert!(child.wait().unwrap().success());
+        if matches!(
+            self.name,
+            "work_sources" | "work_processors" | "work_compile" | "work_failure"
+        ) {
+            assert!(phases.is_empty());
+            return;
+        }
         if matches!(
             self.name,
             "work_editor"

@@ -391,6 +391,7 @@ name = "clade-engine"
 version = "0.1.0"
 dependencies = [
  "comrak",
+ "hmac",
  "serde",
  "serde-saphyr",
  "serde_json",

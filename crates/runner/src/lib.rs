@@ -1,6 +1,7 @@
 //! Local, credential-separated execution agent.
 #![forbid(unsafe_code)]
 mod candidate;
+pub use candidate::processor::{IndependentCheck, VerifierLedger};
 mod codex;
 mod container;
 mod context;

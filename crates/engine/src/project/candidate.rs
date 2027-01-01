@@ -62,6 +62,8 @@ pub struct Upload {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Execution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation: Option<Box<super::processor::Observation>>,
     pub consumed: String,
     pub files: Vec<Upload>,
     pub test: EventId,
@@ -281,6 +283,15 @@ pub fn tree_objects(
     Ok((id, objects))
 }
 impl EditPlan {
+    pub fn test_id(&self) -> &str {
+        self.toolchain
+            .processors
+            .as_ref()
+            .map_or(TEST, |p| p.test.id.as_str())
+    }
+    pub fn controlled(&self) -> bool {
+        self.toolchain.processors.is_some()
+    }
     pub fn version(&self) -> u8 {
         if self.snapshot.is_some() { 2 } else { 1 }
     }
@@ -319,7 +330,7 @@ impl EditPlan {
         if s.model_image != self.model_image
             || !sha256(&s.model_image)
             || !sha256(&self.toolchain.image_digest)
-            || self.toolchain.tools != [component(TEST), component(EDITOR)]
+            || (!self.controlled() && self.toolchain.tools != [component(TEST), component(EDITOR)])
             || self.base != self.format().object("commit", s.commit.as_bytes())
             || !s
                 .commit
@@ -327,6 +338,12 @@ impl EditPlan {
             || self.base_tree != self.target(&s.files)?
         {
             return Err("baseline_mismatch");
+        }
+        if let Some(processors) = &self.toolchain.processors {
+            if self.snapshot.is_none() {
+                return Err("baseline_required");
+            }
+            processors.check_plan(self, s)?;
         }
         for lock in &self.toolchain.lock_inputs {
             if !s
@@ -388,7 +405,7 @@ impl EditPlan {
     }
     pub fn apply(&self, base: &Baseline, edits: &Edits) -> Result<Vec<File>> {
         self.verify(base)?;
-        if edits.test.as_str() != TEST {
+        if edits.test.as_str() != self.test_id() {
             return Err("test_denied");
         }
         self.validate(&edits.edits.iter().map(Upload::from).collect::<Vec<_>>())?;
@@ -476,6 +493,7 @@ mod tests {
                 })
                 .to_vec(),
             toolchain: Toolchain {
+                processors: None,
                 image_digest: hash(b"test"),
                 tools: vec![component(TEST), component(EDITOR)],
                 lock_inputs: vec![LockInput {

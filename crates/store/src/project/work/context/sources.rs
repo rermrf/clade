@@ -11,6 +11,67 @@ fn rules(scope: &Value) -> Result<String> {
 }
 
 impl Context<'_, '_> {
+    pub(in crate::project::work) fn project_sources(
+        &self,
+        scope: &mut Value,
+        plan: &clade_engine::project::candidate::EditPlan,
+        base: &clade_engine::project::candidate::Baseline,
+    ) -> Result<()> {
+        use clade_engine::{
+            fixed::covers,
+            project::candidate::{Upload, portable},
+        };
+        let suite = plan
+            .toolchain
+            .processors
+            .as_ref()
+            .ok_or(Error::CorruptData)?;
+        let r = plan.snapshot.as_ref().ok_or(Error::CorruptData)?;
+        let mut read = std::collections::BTreeSet::new();
+        let mut code = vec![];
+        let mut compile = vec![];
+        for file in &base.files {
+            if suite.compile.contains(&file.path) {
+                compile.push(Upload::from(file));
+            }
+            if portable(&file.path) && covers(&plan.allowed_reads, &file.path) {
+                read.insert(&file.path);
+                let source = Selection::Code {
+                    baseline_ref: r.manifest_ref.clone(),
+                    blob_oid: r.format.object("blob", file.text.as_bytes()),
+                    path: file.path.clone(),
+                };
+                code.push(json!({"source":source,"class":"code","sha256":hash(file.text.as_bytes()),"byte_range":[0,file.text.len()]}));
+            }
+        }
+        if code.len() > 128 {
+            return refuse("invalid_checkout");
+        }
+        for rule in &plan.writes {
+            read.insert(&rule.path);
+        }
+        let mut checkout = read.clone();
+        checkout.extend(&suite.compile);
+        for range in &suite.required_code {
+            let file = base
+                .files
+                .iter()
+                .find(|f| f.path == range.path)
+                .ok_or(Error::CorruptData)?;
+            let text = file
+                .text
+                .get(range.start..range.end)
+                .ok_or_else(|| invalid("invalid_range"))?;
+            scope["mandatory"].as_array_mut().ok_or(Error::CorruptData)?.push(json!({"source":"baseline","baseline_ref":r.manifest_ref,"blob_oid":r.format.object("blob",file.text.as_bytes()),"reason":"code","path":range.path,"byte_range":[range.start,range.end],"sha256":hash(text.as_bytes())}));
+        }
+        scope["ranges"] = json!({"preserve":r,"checkout":checkout,"read":read,"compile":suite.compile,"write":plan.writes});
+        scope["code"] = json!(code);
+        scope["compile_manifest_digest"] =
+            json!(clade_engine::project::processor::manifest(&compile).map_err(invalid)?);
+        scope["processors_digest"] = json!(suite.fingerprint().map_err(invalid)?);
+        scope["context_budget"]["processor"] = json!(suite.limits);
+        Ok(())
+    }
     pub(in crate::project::work) fn sign_reader(
         &mut self,
         scope: &mut Value,
@@ -19,12 +80,20 @@ impl Context<'_, '_> {
         paths: &[String],
     ) -> Result<()> {
         let text = rules(scope)?;
+        let processor = scope["editor"]["toolchain"]["processors"].clone();
         let mandatory = scope["mandatory"]
             .as_array_mut()
             .ok_or(Error::CorruptData)?;
         mandatory.push(json!({"source":"rules","byte_range":[0,text.len()],"sha256":hash(text.as_bytes()),"reason":"paths"}));
         if reader.capability.mode == clade_engine::device::Mode::Edit {
-            mandatory.last_mut().ok_or(Error::CorruptData)?["role"] = json!("editor");
+            let item = mandatory.last_mut().ok_or(Error::CorruptData)?;
+            item["role"] = json!("editor");
+            if processor.is_object() {
+                item["check"] = processor["test"]["id"].clone();
+                let set: clade_engine::project::processor::Budget =
+                    decode(processor["limits"].clone())?;
+                item["window"] = json!(set.input_window().map_err(invalid)?);
+            }
         }
         let parts = self.required_parts(scope)?;
         let fence = Fence {
@@ -40,6 +109,9 @@ impl Context<'_, '_> {
             tokens: frame.len(),
             turns: 1,
             searches: 0,
+            actions: if processor.is_object() { 3 } else { 0 },
+            tests: usize::from(processor.is_object()),
+            output_reserved: processor["limits"]["output"].as_u64().unwrap_or(0) as usize,
         })?;
         let mut optional = vec![];
         for selection in &reader.optional {
@@ -55,10 +127,33 @@ impl Context<'_, '_> {
                     .reference,
             );
         }
+        if let Some(Value::Array(code)) = scope
+            .as_object_mut()
+            .ok_or(Error::CorruptData)?
+            .remove("code")
+        {
+            optional.extend(code);
+        }
         scope["reader"] = json!(reader);
         scope["optional"] = json!(optional);
-        scope["context_budget"]["window"] = json!(WINDOW);
+        scope["context_budget"]["window"] = if processor.is_object() {
+            json!(
+                decode::<clade_engine::project::processor::Budget>(processor["limits"].clone())?
+                    .input_window()
+                    .map_err(invalid)?
+            )
+        } else {
+            json!(WINDOW)
+        };
         scope["context_budget"]["searches"] = json!(8);
+        if processor.is_object()
+            && json!({"parts":parts,"editor":scope["editor"],"optional":scope["optional"]})
+                .to_string()
+                .len()
+                > 448 * 1024
+        {
+            return refuse("invalid_checkout");
+        }
         Ok(())
     }
 
@@ -95,7 +190,16 @@ impl Context<'_, '_> {
                 Some("rules") => rules(scope)?,
                 _ => return Err(Error::CorruptData),
             };
-            if r["sha256"] != hash(text.as_bytes()) || r["byte_range"] != json!([0, text.len()]) {
+            let text = if r["source"] == "baseline" && r.get("baseline_ref").is_some() {
+                let [start, end]: [usize; 2] = decode(r["byte_range"].clone())?;
+                text.get(start..end).ok_or(Error::CorruptData)?.to_owned()
+            } else {
+                if r["byte_range"] != json!([0, text.len()]) {
+                    return Err(Error::CorruptData);
+                }
+                text
+            };
+            if r["sha256"] != hash(text.as_bytes()) {
                 return Err(Error::CorruptData);
             }
             let mut reference = r.clone();
@@ -112,6 +216,7 @@ impl Context<'_, '_> {
         paths: &[String],
     ) -> Result<Part> {
         let (mut reference, start, text) = match source {
+            Selection::Code { .. } | Selection::Draft { .. } => return refuse("source_denied"),
             Selection::Section { document, sid } => {
                 let head = self
                     .head(&document.id)?
@@ -161,12 +266,38 @@ impl Context<'_, '_> {
     }
 
     pub(super) fn permitted(&mut self, lease: &Lease, source: &Selection) -> Result<Part> {
+        if let Selection::Draft { draft_ref, path } = source {
+            return self.draft_part(lease, draft_ref, path, source);
+        }
         let expected = lease.scope()["optional"]
             .as_array()
             .ok_or(Error::CorruptData)?
             .iter()
             .find(|r| r["source"] == json!(source))
             .ok_or_else(|| invalid("source_denied"))?;
+        if let Selection::Code { path, .. } = source {
+            let b = &lease.bundle;
+            let data = self
+                .work_authority(
+                    &decode(b["repo_id"].clone())?,
+                    Some(decode(b["authority_rev"].clone())?),
+                )?
+                .2
+                .into_snapshot()
+                .ok_or(Error::CorruptData)?;
+            let file = data
+                .files
+                .into_iter()
+                .find(|f| f.path == *path)
+                .ok_or_else(|| invalid("source_denied"))?;
+            if expected["sha256"] != hash(file.text.as_bytes()) {
+                return refuse("stale_binding");
+            }
+            return Ok(Part {
+                reference: expected.clone(),
+                text: file.text,
+            });
+        }
         let paths: Vec<String> = decode(lease.bundle["paths"].clone())?;
         let part = self.optional_part(source, &lease.reader.capability.repository, &paths)?;
         if part.reference != *expected {

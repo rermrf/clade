@@ -1,6 +1,6 @@
 # 实施计划 · M5.5 通用化与真实研发闭环
 
-2026-12-31 · 依据：[规格 spec/2](spec.md)、[原调研](research.md)、[原证据](evidence.md)、[专项审计](../clade-m5-5-compatibility/research.md)、[总计划](../clade/plan.md)、[RFC §5–8](../../Clade-Rust-RFC.md)。原设计起点 `7cf57a2`、v5；补强起点 `62ca0ce`、v11。**.1–.6 已按原范围完成；[G1](#g1-b0) 已完成；G2–G5 待办，.7 与 M6 暂缓。** 本文是唯一权威实施计划；G1 双引擎授权已用毕，不延伸至 G2。
+2027-01-01 · 依据：[规格 spec/2](spec.md)、[原调研](research.md)、[原证据](evidence.md)、[专项审计](../clade-m5-5-compatibility/research.md)、[总计划](../clade/plan.md)、[RFC §5–8](../../Clade-Rust-RFC.md)。原设计起点 `7cf57a2`、v5；补强起点 `62ca0ce`、v11。**.1–.6 已按原范围完成；[G1](#g1-b0) 已完成。[G2](#g2-final) 已完成，G3–G5 待办，.7 与 M6 暂缓。** 本文是唯一权威实施计划；G1、G2 各自的双引擎授权已用毕。
 
 ## 1. 依赖、状态与最小起点
 
@@ -15,7 +15,7 @@
 | [M5.5.5](#s5) | 多文件隔离、测试与封存 | .4 | R8、R9 | A1–A4 | 已完成 |
 | [M5.5.6](#s6) | 树转提交、受控分支和 PR、精确合并许可 | .5 | R6、R9、R10、R11 | A1–A4 | 已完成 |
 | [M5.5.G1](#g1) | 原生 Git、基线、版本化证据 | .6 | R2、R4、R9、R10、R17 | A1–A4 | 已完成 |
-| [M5.5.G2](#g2) | 多语言、按需读取、编译隔离 | G1 | R3、R4、R7、R8、R18 | A1–A4 | 待办 |
+| [M5.5.G2](#g2) | 多语言、按需读取、编译隔离 | G1 | R3、R4、R7、R8、R18 | A1–A4 | [已完成](#g2-final) |
 | [M5.5.G3](#g3) | 多轮 Agent、Local 取证、Clade 预验收 | G2 | R5、R6、R8、R16、R19、R20 | A1–A5 | 待办 |
 | [M5.5.G4](#g4) | 许可代次与过期恢复 | .6（可独立） | R2、R6、R11、R16、R21 | A1–A4 | 待办 |
 | [M5.5.G5](#g5) | 外部服务契约与隔离验证 | G3、G4 | R10–R12、R21、R22 | A1–A4 | 待办 |
@@ -562,7 +562,162 @@ B0 是工程检查资源；B1–B6 只在相应真实操作前要求。以下为
 | 3 · M5.5.G2-A3 | `runner/src/candidate/checkout.rs`、`container.rs`、独立测试驱动和处理器镜像。把模型输入、编译快照、输出目录分开 | 实跑隔离 Rust 和至少一个 Go/TS 样本并独立复核。记录输入清单、挂载、锁、实际峰值与截止；注入禁读哨兵、恶意构建和离线缓存缺失。无依据不得扩大预算 |
 | 4 · M5.5.G2-A4 | `store/src/project/work/context/candidate.rs`、runner 采集和验证端。`reserved → running → observed/interrupted`，原始 Observation 与脱敏投影分存 | 分别制造同 101 不同失败、测试非零、超时/超额/进程启动失败；对照原始日志与可见输出，核 `C−R`、无效退出码和伪成功 |
 
-**迁移/回退**：新能力、来源选择和结果按新版登记；旧退出码、提示和设备分流原样保留，撤销新处理器只停未完成动作、隔离 scratch，禁止自动回退 Node。**完成**：A1–A4 和共用条件通过；三语言边界明确，Go/TS 两条交付链仍归 .7-A4。**接续记录**：待办，未运行、实现未审；交 G3 处理器摘要、可执行预算、诊断样本与非 Rust 对照项目。
+**迁移/回退**：新能力、来源选择和结果按新版登记；旧退出码、提示和设备分流原样保留，撤销新处理器只停未完成动作、隔离 scratch，禁止自动回退 Node。**完成**：A1–A4 和共用条件通过；三语言边界明确，Go/TS 两条交付链仍归 .7-A4。完成后交 G3 处理器摘要、可执行预算、诊断样本与非 Rust 对照项目。
+
+<a id="g2-run"></a>
+
+#### M5.5.G2 实施、复核与接续（2027-01-01）
+
+以下先保留首轮实施记录。Linux 离线工具链和 B0 的最终结论以[本轮复验](#g2-final)为准。
+
+G1 已在本地建立检查点 `cc824f5ea5e5ce45c6f0eb452f2e2fae09114da0`，树 `7b971499584c9e1033756feea04ecdfe0dd51899`。G2 由干净工作区开始，代码、回归、夹具和文档保留为未提交差异。沿用存储 v12，无 DDL。按 .5 规则对已跟踪及未忽略的未跟踪文件取原始字节，按路径排列每行 `小写 SHA-256 + 两空格 + 路径 + LF` 后再取 SHA-256。186 项非 Markdown 工作区快照为 `416d4b06f1abe0550fbb3d69666ad1237b697af3bdd4081271e765d4e7c4210a`。工作区字节与 Git 对象的行尾可能不同，以下单列副本核验。
+
+**实际入口与兼容**　[登记与离线操作](../../../fixtures/m5-5/processors/README.md)给出镜像前提和逐条命令。[处理器契约](../../../crates/engine/src/project/processor.rs)通过现有 Registry、Toolchain、ProjectProfile 和 AcceptanceSpec 冻结四个角色的固定配方、镜像、锁和预算。设备使用 `clade.device.v3` 的 `processor.poll` 和 `clade-agentd processed-once`，只执行一次结构化回复。无 processors 的旧包保留原编码、Node 入口及校验。注册撤销后不转运行旧配方。验证票复用已锁定的 hmac 0.13，Cargo.lock 只加 engine 对现有库的引用，避免另写认证算法或引入第二套依赖。
+
+[按需来源](../../../crates/store/src/project/work/context/sources.rs)与 [测试记录](../../../crates/store/src/project/work/context/tests_run.rs)复用工作单锁和 context_requests。按绝对 UTF-8 字节读取，已上传且可完整核验的草稿才允许取片。模型只收必需资料和实际选片。编译容器只读 C，写集另核。每次自测从预占到启动、观察或中断均关联 Fence、草稿和编译清单，同一代仅一次。封存重算历史。设备自测只给建议，独立验证从 H 重取编译输入。[验证端](../../../crates/runner/src/candidate/processor.rs)在作业外的共享目录占用调用号。[派发](../../../crates/store/src/project/work/publication.rs)和[证明校验](../../../crates/store/src/project/work/publication/proof.rs)绑定原授权、时限、日志、观察和证据项。演练使用隔离身份和合成短票，未运行外部签发服务。
+
+| 验收 | 检查与可复验结果 | 判断 |
+|---|---|---|
+| M5.5.G2-A1 | `project::processor::tests`、`bad_recipe_rejected_before_docker`、[设备协议反例](../../../tests/browser/processors.cjs)及编译矩阵。Rust CLI、Rust workspace、Go、TypeScript 的角色与配方独立绑定。伪摘要、错镜像、额外参数、旧 poll、未登记检查均未取得执行权。旧 Node 独立回归。Rust 配方的隔离运行见 A3 | 注册与拒绝通过 |
+| M5.5.G2-A2 | `check.ps1 -M3 -ContextIndex` 和单独的 `-M3 -GoImage`。Clade 只做首轮五路径、次轮三路径预检。四份已有源码各取一片，四份必要文档仍在。编译可见的 Cargo.lock 越权读取被拒。另测错前像、跳段、UTF-8 中点、回退、重放、并发抢最后一个额度、取消后重放。32,768 字节窗口扣 16,384 输出和 1,024 固定余量，15,360 字节输入上限，超一拒绝。逐字节验请求摘要，取消后仅一份中断。Go 同设计缩小写集重新审批，缺项及旧并集拒绝 | 本机通过 |
+| M5.5.G2-A3 | [登记与复验驱动](../../../tests/support/work/processors.rs) + 合成编辑器，实际 Go 编译、测试、双文件封存及独立从 H 重检。错票、失权、跨作业重复占用、坏日志拒绝。隔离测试核只读源码、不可见未授权文件、凭据、Git 元数据和控制套接字，无法联网。TypeScript 实跑类型检查、测试和临时目录构建。Rust 证据见下 | 部分通过，隔离 Rust 受阻 |
+| M5.5.G2-A4 | `processor-lab` 的 `cargo_exit_101_from_two_real_processes` 与 `isolated_compiler_matrix` 共 2 项通过。宿主常量 Rust 样例两次 101 分为编译失败和测试失败。Go 两种失败均为 1，设备暂停且无封存，原始失败哨兵仅在受限日志中。TypeScript 类型错误 2、测试失败 3、歧义 127 记 unknown。实测 7 秒截止、输出超额、中断、缺缓存和 cgroup OOM（137，805,306,368 字节）。未从退出码推断信号 | 本机分型通过，隔离 Cargo 101 待验 |
+
+**版本和执行边界**　Windows GNU Rust/Cargo 1.91.1、Git 2.55.0.windows.3、Node 24.10.0、Chromium 158.0.8127.109，本机 Kiri 单引擎 Linux amd64、cgroup v2。仅用本地离线镜像，Go 1.26.1 为 `sha256:83196e1d5fbfb7512984bdb5462e3bcfe638c9697506ba7c6a2fd5947dae1362`，TypeScript 5.5.4 为 `sha256:a09ce3dc66e515b71ad511c6e763773d5783ceece06f9c11119742daf5d2b967`。矩阵以 18,500 ms 上限及 65,536 字节日志运行，另有专项缩限反例。Go、TS 通过样本各一次的内存峰值分别为 154,476,544、109,662,208 字节。1 CPU、768 MiB、96 进程、64 MiB 临时盘不变。固定编译环境清空继承变量，禁网络，非 root，无额外能力。Go 工具只在临时盘创建指向预热只读缓存的符号链接。仅编译与测试所需临时盘允许执行，保留 nosuid、nodev。
+
+**Go 独立重检**　最终专用命令 `powershell -NoProfile -File tests/postgres/check.ps1 -M3 -GoImage sha256:83196e1d5fbfb7512984bdb5462e3bcfe638c9697506ba7c6a2fd5947dae1362` 在 `clade-pg-28b696253fca4893b88c50bcfb78694d` 退出 0。精确命中 1 项，17 项被过滤。自测一步上限 18,000 ms，峰值 156,217,344 字节。ChangeSet `9b413dd75860cdcf49196c20e1849fbc3dd156aab2620306abbc6120b8a89df0`，独立物化 H `4a4268c9690349bc5f424e4bd8aa257ed43af00e`，两端编译清单 `162d9cab7c9e424ca14afc058492e25d55aac74930dff2d3068abc006f28d4d4` 一致。Go 仅检出 go.mod、go.sum、search.go、suite_test.go 与新增 test.go，后三者位于 src/catalog。只读参考 read.md 仅选取前 7 字节给模型。完整历史和凭据均未挂入容器。
+
+**缺工具反例**　另用同一受信 Go 镜像（无 Cargo）执行 `-M3 -RustImage`，刻意提供不满足 Rust 配方的工具环境。在 `clade-pg-81f42a3647e94de9a8ce585d72b07437` 完成注册、签署及合成编辑，首个 Rust 检查实得 `infra_error`，未得到夹具要求的 `compile_failed`。验收驱动按预期拒绝并退出 1。没有执行 Rust 编译或回退到宿主，后续正向封存与独立复验仍未测。
+
+**Clade 副本**　首次 Windows 导出带 CRLF，统一到 LF 后 206 项吻合。重新以 `git -c core.autocrlf=false archive --format=tar` 导出上述检查点，对全部 206 个文件逐个核对原生 Git blob，原始字节 2,255,413，零差异。按 Git 树路径顺序的文件清单 SHA-256 为 `4847778cc0df0a6021d08588543d5ae4ca6aaf7bf2ab8b5b31cf8b9b30133db3`。只在可信宿主独立目录执行工程检查，`CARGO_PROFILE_TEST_DEBUG=0`，`cargo test --locked --offline -p clade --test cli --target-dir <全新隔离目录>`，10/10 通过，退出 0。构建产物计 1,099,967,516 字节，不能据此推定 Linux 峰值或小型执行池足够。设备路径没有宿主回退。未编写 doctor，也未将容量预检或合成协议计入 L1/L2。
+
+**独立只读审查与修复**
+
+| 位置与等级 | 核实和修复 | 复验 |
+|---|---|---|
+| Dirac 初审 6 P1、6 P2，涉及授权、计量、隔离、结果绑定 | 补受信派发与时限、原材料重建、共享验证账本、重放再鉴权、输出预占与搜索动作累计。修正镜像进程环境、超额即截断、续租失败时关闭实例、跨代中断及日志复验 | 分轮只读复核，末轮 3 项已关闭。对应覆盖含并发占用、不同 scratch 重放、实际取消、错误输入、超时和 OOM |
+| 自审与运行中复现，登记及隔离 | 修正变更设计后的 revision_ref、最后一次读取的额度安排、同步 PostgreSQL 回调嵌套运行时、Go 缓存不可写及临时盘 noexec。独立验证回调在单独线程执行 | 复跑注册、隔离矩阵与 Go 专项。Go 与 Rust 专项入口均要求命中对应语言、独立 H 及实际通过计数 |
+| 自审与 Ohm 定点复核，分类器及测试驱动 | 分别记录 TS 类型检查与测试的退出码。Ohm 分轮发现 3 项 P2 和 2 项 P3，已修正错误字面量及特殊文件名下的 TS2322 识别、测试 125–127 歧义、非 Windows 程序名和 Cargo 警告误当测试结果。只识别构建成功后独立的 libtest 结果行。另复现 Cargo、Go 失败断言含系统错误文案时误分类，优先明确的失败事件，宿主确认的 OOM 和截断仍覆盖 | 独立静态复核 5/5 关闭。分类反例、真实工具矩阵复跑通过。非 Windows 浏览器启动未实测。受信成功回执重验日志、工具事件与资源头 |
+
+**工程与回归**　§2 G 全部退出 0。默认 81 通过、22 ignored，全特性 82 通过、61 ignored（两组有重叠，ignored 单列）。无参 `clade 0.1.0`，Node 交接 10/10，`node fixtures/m5-5/contracts/golden.cjs` 核 CSV 两组、Go、TypeScript 和规范化摘要通过。用 rust-lld 离线交叉构建 `x86_64-unknown-linux-musl` runner 成功，仅证明执行器可构建。串行运行 §2 的隔离脚本。P0 三种交错、P1 23 项、P2 12 项、P3+ 18 项（含 v11 升级、双对象格式、撤权和旧协议）、P4 本机 2+1、P5 隔离交付 1 项均通过，退出 0。P4 仅有 local-rehearsal 证据，P5 全部为试验域。P3+ 于末轮分类调整前启动，新增路径按专用入口另测。浏览器 W 为 1280/360 自动断言，未另作人工目视。
+
+**清理核对**　P4 后 Kiri 一度报告 `dns bind: Address in use`，受影响的 Compose 项目启动失败，未计作运行。待项目回收后使用新随机项目分别复跑。正向套件全部通过，缺 Cargo 反例仍拒绝。检查 Kiri 容器、卷、网络、实例标签、镜像清单，未发现本轮 Compose、候选实例或临时编辑器及交付镜像残留。另按 ID 核对后移除本次专用 Go、TS 两个标签和镜像，清理临时副本、离线构建材料、独立输出目录、脚本及日志并确认目录已不存在。保留原预览库和共享构建器及缓存。本文镜像 ID 是本次取证值，重验须先准备并核对可用的离线镜像。
+
+**首轮未决与恢复（历史）**　当时 G2 受阻。未启动特权 DinD、SSH、真实推理、外部托管或部署。停新版派发后保留已占用调用号、原始日志与授权记录。未知结果只按原绑定核对，不能降级重发。下一次仅续验 G2。
+
+1. B0 的离线输入由测试环境维护者提供。Kiri 当前无核准的 Linux Rust/Cargo 镜像，Linux 锁定依赖缓存缺 `iana-time-zone 0.1.65`，全平台 vendor 还缺 `android_system_properties 0.1.7`。显式运行 `isolated_rust_checkout` 因缺 `CLADE_RUST_IMAGE` 退出 101，未启动编译器，不计编译失败。先核完整离线镜像 ID、锁与来源，按[非特权复验步骤](../../../fixtures/m5-5/processors/README.md#非特权复验)运行 `-M3 -RustImage` 的小型项目和 `isolated_rust_checkout` 的 Clade 副本，留取原始分类、内存、磁盘、时限及独立复验结果。若小池不够，按 §11.2 单独评测、登记和限制重型执行池，禁止扩大通用设备权限。
+2. G2 调整设备协议、隔离和接管，需独立的双引擎验收授权与专用对端。先核定处理器镜像、受控对端、跨代引擎与清理范围，补新版处理器交接驱动，覆盖旧实例拒绝、调用中断、累计预算、唯一封存与离线复建，并按 §2 复跑历史交接。G1 的既有证据与授权都不替代本项。
+3. 复核补测、清理和最终快照后再判定 G2。G3 仍不可进入，G4、G5、.7、.8 和 M6 均未启动。
+
+<a id="g2-final"></a>
+
+#### G2 专用执行池、隔离编译与 B0 复验
+
+**范围与快照**　仅续 G2，G1 检查点和工作区既有改动均保留。初始 186 项非 Markdown 摘要见上。本轮对代码、测试、夹具与配置使用同一计算方法，192 项为 `17b4cdd540e386a9e830200f37718ce27e097322cfb0dd5792e326c33da1ac55`。先核对摘要再执行每组正式命令，验收记录编辑不参与摘要。仓库仍为 v12，无数据库迁移。用户为本轮单独批准公开离线材料准备和专用 Kiri 的临时 DinD，授权不延伸到其他阶段。
+
+**离线输入**　Windows GNU Rust/Cargo 1.91.1，Kiri Linux amd64、2 CPU、cgroup v2。按[离线准备与复验](../../../fixtures/m5-5/processors/README.md)在准备阶段匿名取得官方 Rust 1.91.1 slim-bookworm，索引 `sha256:8514999d4786ef12efe89239e86b3d0a021b94b9d35108c8efe6c79ca7dc1a65`，Linux 配置 `sha256:1a3ca9cb5668e73d5b66e69e8c87403173dfa5c4e689189714b801b0fb8c59a2`。两个层逐一校验，按 [Dockerfile](../../../fixtures/m5-5/processors/rust.Dockerfile) 在离线构建器还原。目标 x86_64-unknown-linux-gnu，rustc 1.91.1 ed61e7d7e、cargo 1.91.1 ea2d97820、GCC 12.2.0。最终执行镜像 `sha256:786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a`。不复用宿主 target。
+
+| 核验项 | SHA-256 |
+|---|---|
+| Git 原始 B 的 Cargo.lock | `52798579235c896538e3eff4e832ccb204c48a21958b9a2dc3535895e9269c30` |
+| 工作区 Cargo.lock，按 LF 规范化 | `54c1cc34cba9f90414af86a80ee8b3a90df75f11c934f6abf5c58363b9a49294` |
+| 334 份公开归档清单，逐包核对版本、来源及 checksum | `8acf495b3b4784ce669e5ee15d737be8731c2f837ba26463dddbca70e88f99c9` |
+| 本机基础镜像导出归档，仅用于同一副本的传输核验 | `e979efe9b5a59dc19dbb8a23e0b5adf660979c5d896341a97bb3881284c1a682` |
+
+首次按锁从本机公开归档命中 300 包，另外 34 包从 static.crates.io 补齐。新目录执行 `prepare-rust.cjs --offline` 再次核验，两份锁的外部包集合完全一致。保留专用执行镜像及仓外 `%LOCALAPPDATA%\Clade\offline\rust-1.91.1-amd64-8acf495b` 内的 base.tar 和 crates。ID 为本次核验值，重建时按实际 ID 审批。
+
+**资源决策**　准备阶段在同一 Kiri 上通过 G2 执行器进行两次原 RustCli 冷编译。原小池 1 CPU、768 MiB、64 MiB 临时盘，两次分别在 7,952 和 7,687 ms 链接失败，Cargo 101，ld SIGBUS，末值均为 62,947,328 字节，内存峰值 347,582,464 和 348,147,712 字节。没有直接捕获 ENOSPC。成功编译盘用量远超 64 MiB，耗时和内存亦超过原预算。按规格 §11.2 单独登记 RustCliPool，2 CPU、4,096 MiB、96 进程、2,048 MiB 可执行 tmpfs、90 秒、输出日志 524,288 字节。保留末尾 6 秒清理时间，模型 18 秒，工作单 360 秒。固定 jobs=2、测试 debug=0、incremental=0。阈值是针对本机冷编译的容量选择，不承诺其他机器能满足，也不变更普通设备上限。
+
+**独立审查与修复**　Gauss 和 Laplace 独立只读静态审查本次差异与新增文件。运行和验收由实施者完成。首轮联跑中途遇到接口变更编译失败，另复现回环路径前缀、空日志错误分类问题，已修复。早期联跑不计最终通过。
+
+| 位置与等级 | 核实、修复与复核 |
+|---|---|
+| Gauss · 4 P1 | [执行器](../../../crates/runner/src/candidate/processor.rs)与[容器](../../../crates/runner/src/container.rs)提前核对专用池，分离初始租期、续租和步骤截止，PID 1 只受独立 UID 续期。授权与原累计时间取短，历史重放沿用原始时钟。[测试中断](../../../crates/store/src/project/work/context/tests_run.rs)在同一工作区锁内按调用幂等补记。即使无人接管也可在后续成功写入或 processor.poll 收敛，无后台定时器。复核关闭 |
+| Gauss · 5 P2 | 临时盘每 3 秒采样并计入终值，超时和取消保留已收有界流并标记不完整，结构化工具结果优先于日志字面量，续读预留动作，镜像绑定基线锁及工作区锁。复核发现的短租边界再修两次，覆盖续租恢复至 30 秒、18 秒边界、15 秒短租及 7 秒步骤，末轮复核关闭 |
+| Laplace · 2 P1 | 合成 Git 子进程使用白名单环境。[独立复验](../../../tests/support/work/processors.rs)经本地回环接收真实派发票及 MAC，服务端按封存材料计算清单，验证器从 H 导出并重算。签名回执使用隔离试验身份，拒绝缺日志、自测冒充，原调用只查不重发。复核补齐 CLI 的五份依赖数据，统一空日志错误码，关闭 |
+| Laplace · 4 P2 | 真实 Clade 只给编译器 93 项，合成样例另核可读不可编译哨兵。两代日志摘要、调用号和累计预算逐项比对，设备与验证器检查临时实例，清理不确定时保留现场。末轮复核关闭 |
+
+**正式工程检查**　§2 G 全部退出 0。fmt、两组 Clippy（含 workspace 全特性 -D warnings）、默认测试 82 通过/22 ignored、全特性 83 通过/62 ignored（重叠不累加）、workspace 构建、无参 `clade 0.1.0`、musl runner 构建、Node 交接 10/10、CSV 两组与 Go、TypeScript 规范化金样均通过。Ignored 不计为已执行。另行显式执行 [processor-lab](../../../crates/runner/src/candidate/processor.rs) 与 [专用池失联用例](../../../crates/runner/src/container.rs)，实际命中 3+1 项，均退出 0。
+
+**G2-A4 受控故障矩阵**　以下为同一最终代码下的实测。Clade 全量非隐藏输入 194 项用于容量与故障探针，正式工作单另收窄编译投影。每次冷启动空 target，受信宿主仅操纵隔离副本和 G2 调度器。每种输入各 1 次，时间含创建和回收；临时盘字节为结束值。CPU 为容器累计使用，不是墙钟时长。
+
+| RustCliPool 输入 | 实际结果 | 墙钟 ms | CPU μs | 内存峰值 B | 临时盘 B |
+|---|---|---:|---:|---:|---:|
+| 原始 Clade，10 项 CLI | pass / 0 | 57,777 | 110,875,913 | 1,329,164,288 | 796,819,456 |
+| 模拟缺失离线依赖 | infra_error / 101 | 449 | 110,411 | 41,377,792 | 0 |
+| 单独注入类型错误 | compile_failed / 101 | 59,749 | 115,343,305 | 1,330,282,496 | 723,525,632 |
+| 单独注入失败断言 | test_failed / 101 | 60,926 | 117,143,579 | 1,271,148,544 | 796,819,456 |
+| 15 秒剩余，预留 6 秒清理 | timeout，保留不完整日志，无虚构退出码 | — | — | — | — |
+
+RustWorkspace 另实测 101、101、0。Go 1.26.1 镜像 `sha256:76fdfa9a9eca519b9f370a74b07f576f35419d992f73dea3f33d5b54ea703575` 取本机工具源码离线构建 Linux 工具，TypeScript 5.9.3 镜像 `sha256:60a9db58fe2bf875419df2da98d316a44c01db387b9cc36ee9975b9c10455d9e` 仅复制本机编译器 lib 与许可。Go 编译与测试两种失败均为 1，另验成功、固定构建、日志超量、7 秒截止和无缓存。TS 类型错误 2、测试失败 3、歧义 127 记 unknown，输出超限与 cgroup OOM（137、805,306,368 字节）记资源不足。通过样例内存峰值分别为 154,431,488 和 119,521,280 字节。未用 137 猜测信号，未安装在线包。
+
+**启动异常对照**　复用上述 `isolated_rust_checkout` 的同一测试二进制，单次进程内把 `CLADE_RUST_IMAGE` 指向已核验但没有 Cargo 的 TypeScript 镜像 ID，不改登记表。首个 RustWorkspace 合成输入在工具启动时返回 127，G2 记 `InfraError`，保留 661 字节受限记录。原断言要求 `CompileFailed`，故测试驱动按预期失败退出 101，未进入 Clade 编译，也未使用宿主工具。反例单独核对这三个值，不计为正向套件通过。正确镜像下的同名用例 1 项通过，195.20 秒。
+
+**G2-A3 真实仓库工作单**　`tests/postgres/check.ps1 -Offline -M3 -RustImage <完整ID> -CladeCheckout`，项目 `clade-pg-43df364c546b45d881d680376b983ac8`，命中 1 项、过滤 17 项，237.40 秒，退出 0。以真实 SHA-1 检查点的 206 项为 B，隐藏路径原样保留，C 为 93 项（含 CLI 所需四份 CSV JSON 和 design.json）。模型仅按授权读两份文件的四个分片，合成回复只在候选内调整 src/main.rs 和 tests/cli.rs，增加显式 banner 等价性测试。原始 10 项与新增 1 项均通过。设备 scratch 清理后物化 H，再经真实派发调用独立验证，使用另一份只读检出、独立临时盘与账本。服务为本机试验替身。错密钥、失权、调用号重用、空日志和冒充复核均被拒绝。一次签发，首次无回执按未知结果处理，后续只查证，正常回执采纳及 `baseline verify_all` 重放通过。
+
+| 执行身份 | 墙钟 ms | CPU μs | 内存峰值 B | 进程峰值 | 临时盘末值 / 采样最大 B |
+|---|---:|---:|---:|---:|---:|
+| 设备建议性自测 | 59,411 | 111,739,095 | 1,274,056,704 | 35 | 796,819,456 / 796,819,456 |
+| 独立验证器 | 57,166 | 108,975,927 | 1,340,989,440 | 51 | 796,819,456 / 796,819,456 |
+
+- ChangeSet `fc737e825020416708fb679a0a74fdcc547377874b5730d33d167627f3b42d43`，H `c0c2ce0eae21983f34e131b510c56afdef27e1c4`，T `1921015e4a56289ab9d596fb9e8ee4070279aacc`。
+- D `2a54f3c04f79f6c4419b8e9d91504df6447d3c0e029764a4ce811ee4e890fafd`，设备与独立清单 `299e3db32ce5101949f6a04b50a041203a63b90e5cbe06238edb01358e00e2ec`。H/T 是隔离对象库中的 Git SHA-1，D、清单及 ChangeSet 是内部 SHA-256。
+- 本次最大进程数 51/96，CPU 平均约 1.9 核，盘末值约 760 MiB。临时盘为 tmpfs，内存和磁盘不可简单相加。3 秒采样可能漏掉瞬时高点。独立验证的 90 秒还包括重建与检查，不可把全部时间用于 Cargo。现有专用配额能容纳本机实测，跨机或并发使用之前须复测。
+
+**G2-A1、A2 与跨语言对照**　所有集成入口在专用 Kiri 上由 `powershell -NoProfile -File tests/postgres/check.ps1 -Offline` 串行驱动。编译和模型容器使用无网络、只读根、非 root、cap-drop ALL、no-new-privileges，无宿主控制套接字。服务间仅用测试网络或本机回环，浏览器 Chromium 158.0.8127.109。签前与设备轮询拒绝错摘要、错镜像、旧协议和未登记检查。Clade 预检复现未选不发、四片读取、错前像与越权、UTF-8 跨界、竞争最后额度、超窗和取消。批准页 1280/360 自动断言，未做额外人工目视。
+
+`-M3 -RustImage` 和 `-M3 -GoImage` 各命中 1 项，17 项过滤，退出 0。各含真实编译失败、真实测试失败和成功的三份独立样本。前两份暂停、无封存，私有哨兵不入模型或事件，正常样本读 read.md 前 7 字节，测试看不到 read.md，模型看不到隐藏测试源码。另验缩小当轮写集需新审批，漏项和跨轮并集被拒绝。Go 和 Rust 均走相同回环派发、核验与归档路径。TypeScript 仅验隔离矩阵，不宣称已实现交付消费。
+
+| 样例 | ChangeSet | H（SHA-1） | 编译输入 SHA-256 |
+|---|---|---|---|
+| RustWorkspace | `d6d6e2b4ed94589d58a3a5ca8866cee96bfa825010de161edf5c14310d48aec9` | `7322ade810806587710d61d3ca208addba10ab01` | `7c793fe47e449674edbe51e8f9bcdc706cd4585cd90c235e5cf3f5f589517141` |
+| Go | `dafd36ed5bdfbdde3fc1b83da3f28892b92700cc4cb60d7ab4e67d846a9260da` | `39c934574382de9ef2d3f800be26c1e6f260a94c` | `162d9cab7c9e424ca14afc058492e25d55aac74930dff2d3068abc006f28d4d4` |
+
+**P0–P3 与 P5**　沿 §2 入口加 `-Offline`，P3 另加 `-ContextIndex`。每组启动前复算同一代码快照，退出码均为 0。独立处理器入口的过滤数与 P3 全量隔离回归分开统计。
+
+| 组别 | 正式结果 | 核验范围 |
+|---|---|---|
+| P0 | 三种交错通过 | A 先胜、B 先胜、事务回滚交给 B |
+| P1 | 23/23，50.36 秒 | 冻结版本、旧 CSV 重放、未知回执、并发与恢复 |
+| P2 | 12/12，52.69 秒 | Lance 本地检索、撤权、重建及原文约束 |
+| P3+ | 18/18，727.54 秒 | v11 增量与回滚、双对象格式、Node 旧链、真实 Clade 按需预检、设备权限、丢回执只查证、独立签发及一次许可。合并数 0 |
+| P5 | 1/1，49.74 秒 | 仅隔离交付库的历史回归。合并、制品、冒烟失败、提升与撤回均落在试验域，未接生产 |
+
+**B0 现场核对**　`-Offline -M4 -Handoff -PeerDocker`，另传下表四个完整镜像 ID，见[操作说明](../../../fixtures/m5-5/processors/README.md)。正式项目 `clade-pg-5c765180bc244ba09136b844eeb3c885`。现场 inspect 核实只有临时 DinD 守护进程启用特权，网络 none，唯一挂载为该项目 peer-data 卷至 /var/lib/docker。无宿主控制套接字。旧 M4 试验对端只连 internal 执行网络，G2 编译、自测和模型进程在无网络的非特权容器中运行。
+
+| 参数 | 镜像 ID |
+|---|---|
+| `-PeerImage` | `sha256:6ae17feb584c3fd2d2794064a9c331f28f13270441dd06b31bcc3df678f1fee6` |
+| `-EditorImage` | `sha256:40ba77e7a412c8bb9b893da98c1e3515aad012c8a6691441d5d78bb4d6cab6a1` |
+| `-ProcessorEditorImage` | `sha256:87c3bd658b8fb92a028a466f994e66d43afe4f48fe0c43ecc93c56a103922ada` |
+| `-ProcessorRustImage` | `sha256:786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a` |
+
+**G2 双引擎交接**　[处理器入口](../../../tests/browser/processors.cjs)使用固定 [RustWorkspace 样本](../../../fixtures/m5-5/processors/catalog.json)，不复制 Clade 全库给对端。`clade.device.v3`、SHA-1，reader-a（Windows，epoch 1）→ reader-b（Linux，epoch 2）。两端共见四个不同的编辑与实际自测容器，命中 1 项，61.69 秒。独立验证的实际测试 454 ms，峰值 42,799,104 字节，T 和编译清单与本轮同一 Rust 样例一致。
+
+- B0 `e076d26b0a60d96ee5f89bd759764ef29a854a6804be07357b6c08ddfc021c22` 为唯一 ChangeSet，T `6e84e862d64cda38a18d21cd731cab08952bda1b`，D `dc414c5f445705c2034151d941dba0653a3508e03a5c914d366aa0bb5d7d60d6`。
+- B0 `86f0099c710a6a30a5a74483f0084e4f92d25ea6` 为两端设备目录清除后物化的 H，编译清单 `7c793fe47e449674edbe51e8f9bcdc706cd4585cd90c235e5cf3f5f589517141`。
+- [交接断言](../../../tests/browser/candidate-peer.cjs)截断首代 `test.observed` 及原请求重试，均未入库。实际过期后同一调用仅一条 interrupted，第二代沿用总截止与已占预算。旧轮询、旧实例的读/写/测试、迟到观察和混合 Fence 均被拒，历史不变。第二代封存成功后丢弃 ACK，原 ID 与载荷重放逐项比对九个字段。最终两次测试、两次单轮回复、八个动作、累计预占输出 32,768 字节，只有一次封存。
+
+**P4 与历史 B0**　同一项目、两个不同 Engine。内层 T07/T16、runner 2/2 和 M4 设备 1/1 通过。east 断线后等待真实过期，west 接管（1 → 2），迟到请求返回 `stale_attempt`。旧 v2 上下文从 Linux 到 Windows（4 → 5）只完成一次。以下三条候选交接均核两端编辑与测试容器、版本隔离、过期接管、旧实例拒绝、原请求恢复、一次封存及无设备目录重建。两种原生格式分别命中 `G1 verified docker-peer`，Node 交接断言 10/10。P4 退出 0，结束后代码摘要不变。
+
+| 路径 | 首代 → 次代 | ChangeSet |
+|---|---|---|
+| B0 `clade.device.v2` · Node / SHA-256 | reader-a → reader-b，7 → 8 | `e6bf5cb81b95d4b6aa161a98c3d87f2e9ce171f1fb95238f6d5a55a9176ce629` |
+| B0 `clade.device.v3` · G1 / SHA-1 | reader-b → reader-a，1 → 2 | `c3212297661e4f60f4a67f5eebd245e977dc320f32e5e9e94d12175ba17ede96` |
+| B0 `clade.device.v3` · G1 / SHA-256 | reader-a → reader-b，1 → 2 | `622e7edbe4e82bd8498dccd568c04ef3dcd5c47b3f0f5e76d3ad1fd0bf1d07b2` |
+
+**清理与留存**　九组串行命令（P0–P5 与三组处理器工作单）均退出 0。比对 19 个结果标识与日志后，按专属名称与 ID 移除对端、两种编辑器、Go、TS 的五个临时标签，清除本次试制镜像、下载中间物、构建目录及 35 份测试临时文件，核实临时目录已不存在。Kiri 上核对容器、`clade.instance`、卷、网络和镜像，未见本轮项目、DinD 或设备残留。未动预览库、共享构建器和其他项目。仅保留已核验的官方 Rust 基础镜像、`clade-g2-rust:1.91.1-pool-v2-8acf495b` 和前述仓外离线材料，复算 base.tar、清单、334 包与执行镜像 ID 一致。没有将缓存纳入 Git。
+
+**2027-01-01 · M5.5.G2 已完成**　前述首轮阻塞均解除，独立静态审查及修复复核完成，正式验收与回归使用同一非 Markdown 快照。G2 本轮无未决操作或阻断问题。
+
+| 验收键 | 最终判定 | 关键证据 |
+|---|---|---|
+| M5.5.G2-A1 | 通过 | 三语言按角色、版本和镜像登记，错误配方、额外参数、未登记检查和跨版请求拒绝。旧 Node、CSV 与历史协议保留 |
+| M5.5.G2-A2 | 通过 | Clade 四份源码与必要知识、授权子集、按需发放和消费、错前像/越权/并发/超窗及跨代预算 |
+| M5.5.G2-A3 | 通过 | 原生 Clade 双文件候选、Rust 与 Go 冷执行和独立重建复验、TS 实编译与测试、隔离负例及 B0 |
+| M5.5.G2-A4 | 通过 | Cargo 101 三类结果、工具无法启动、超时、资源不足、中断、脱敏、日志缺失和伪通过拒绝 |
+
+**恢复与接续**　回退先停新版登记和派发，保留原授权、封存对象、调用占用、受限记录与账本，未知结果按原绑定查证，禁止降级 Node 重发。复验先核代码摘要、镜像和两份锁，重建临时镜像后重新核准实际 ID。G2 仅覆盖合成单轮协议、真实隔离进程和试验域内的复核与签发，不计真实 L1/L2。后续可在另行指定 G3 后复用四角色绑定、预算、诊断与非 Rust 对照，不得继承本轮特权或联网授权。未进入 G3–G5、.7、.8 或 M6，未实现 doctor，未提交、未推送。
 
 <a id="g3"></a>
 

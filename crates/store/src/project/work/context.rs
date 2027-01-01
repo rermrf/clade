@@ -3,6 +3,7 @@
 mod candidate;
 mod lease;
 mod sources;
+mod tests_run;
 mod turns;
 use super::*;
 use crate::{
@@ -35,11 +36,20 @@ impl Lease {
 }
 #[derive(Default, Serialize, Deserialize, Clone)]
 struct Usage {
+    #[serde(default, skip_serializing_if = "zero")]
+    actions: usize,
+    #[serde(default, skip_serializing_if = "zero")]
+    tests: usize,
+    #[serde(default, skip_serializing_if = "zero")]
+    output_reserved: usize,
     bytes: usize,
     reads: usize,
     tokens: usize,
     turns: u8,
     searches: usize,
+}
+fn zero(n: &usize) -> bool {
+    *n == 0
 }
 struct Limits(Usage);
 impl Limits {
@@ -51,6 +61,9 @@ impl Limits {
             tokens: decode(b["tokens"].clone())?,
             turns,
             searches: 8,
+            actions: b["processor"]["actions"].as_u64().unwrap_or(0) as usize,
+            tests: b["processor"]["tests"].as_u64().unwrap_or(0) as usize,
+            output_reserved: b["processor"]["total_output"].as_u64().unwrap_or(0) as usize,
         }))
     }
     fn check(&self, u: &Usage) -> Result<()> {
@@ -60,6 +73,9 @@ impl Limits {
             || u.tokens > cap.tokens
             || u.turns > cap.turns
             || u.searches > cap.searches
+            || u.actions > cap.actions
+            || u.tests > cap.tests
+            || u.output_reserved > cap.output_reserved
         {
             return refuse("context_overflow");
         }
@@ -144,11 +160,19 @@ impl Store {
                 if count >= decode::<i64>(l.scope()["context_budget"]["searches"].clone())? {
                     return refuse("context_overflow");
                 }
+                if let Some(max) = l.scope()["context_budget"]["processor"]["actions"].as_u64()
+                    && ctx.reader_usage(&l.hash)?.actions as u64 + count as u64 + 4 > max
+                {
+                    return refuse("context_overflow");
+                }
                 ctx.tx.execute("INSERT INTO clade.context_requests(workspace,device,request,fingerprint,digest,epoch,result,reserved) VALUES($1,$2,$3,$4,$5,$6,$7,true)",
                     &[&ws,&device.as_str(),&id,&fingerprint,&l.hash,&l.fence.epoch,&json!({"kind":"reserved","fence":l.fence})])?;
                 tx.commit()?;
                 nominations = Some(Nominations::query(table, &paths, deadline));
                 continue;
+            }
+            if matches!(request.command, Operation::ProcessorPoll { .. }) {
+                ctx.settle_tests()?;
             }
             ctx.tx.batch_execute("SAVEPOINT reading")?;
             let outcome = if let Operation::Seal { fence, consumed } = &request.command
@@ -235,6 +259,13 @@ impl Context<'_, '_> {
         if summary["development"] != l.hash {
             return refuse("stale_attempt");
         }
+        if l.scope()["processors_digest"].is_string()
+            && matches!(summary["kind"].as_str(), Some("leased" | "issued"))
+            && summary["reference"]["source"]["kind"] != "draft"
+            && self.edit_record(&l)?.is_some()
+        {
+            return refuse("already_collecting");
+        }
         match summary["kind"].as_str() {
             Some("leased") => summary["parts"] = json!(self.required_parts(l.scope())?),
             Some("issued") => {
@@ -269,7 +300,9 @@ impl Context<'_, '_> {
         prepared: Option<Result<candidate::Prepared>>,
     ) -> Result<(Value, Vec<Part>)> {
         let (mut l, mut usage, mut parts) = match op {
-            Operation::Poll { capability } | Operation::CandidatePoll { capability, .. } => {
+            Operation::Poll { capability }
+            | Operation::CandidatePoll { capability, .. }
+            | Operation::ProcessorPoll { capability, .. } => {
                 if cap != capability {
                     return refuse("capability_mismatch");
                 }
@@ -286,15 +319,55 @@ impl Context<'_, '_> {
         };
         usage.searches=self.tx.query_one("SELECT count(*) FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND reserved",&[&self.workspace.as_str(),&l.hash])?.get::<_,i64>(0) as usize;
         let limits = Limits::from_scope(l.scope(), l.reader.turns)?;
+        let processor = &l.scope()["context_budget"]["processor"];
+        if processor.is_object()
+            && matches!(
+                op,
+                Operation::Read { .. }
+                    | Operation::Turn { .. }
+                    | Operation::Edited { .. }
+                    | Operation::TestRequest { .. }
+            )
+        {
+            usage.actions += 1;
+            if matches!(op, Operation::Turn { .. }) {
+                usage.output_reserved += decode::<usize>(processor["output"].clone())?;
+            }
+            if matches!(op, Operation::TestRequest { .. }) {
+                usage.tests += 1;
+            }
+            let remaining = match op {
+                Operation::TestRequest { .. }
+                | Operation::Read {
+                    source: Selection::Draft { .. },
+                    ..
+                } => 0,
+                Operation::Edited { .. } => 1,
+                Operation::Turn { .. } => 2,
+                _ => 3,
+            };
+            if usage.actions + usage.searches + remaining > limits.0.actions {
+                return refuse("context_overflow");
+            }
+            limits.check(&usage)?;
+        }
         if matches!(
             op,
             Operation::Turn { .. } | Operation::Read { .. } | Operation::Search { .. }
+        ) && !matches!(
+            op,
+            Operation::Read {
+                source: Selection::Draft { .. },
+                ..
+            }
         ) && self.edit_record(&l)?.is_some()
         {
             return refuse("already_collecting");
         }
         let mut event = match op {
-            Operation::Poll { .. } | Operation::CandidatePoll { .. } => {
+            Operation::Poll { .. }
+            | Operation::CandidatePoll { .. }
+            | Operation::ProcessorPoll { .. } => {
                 json!({"kind":"leased","capability":cap,"scope_digest":l.bundle["scope_digest"],"origin":l.bundle["origin"],
                     "inputs":parts.iter().map(|p|&p.reference).collect::<Vec<_>>(),"optional":l.scope()["optional"],"budget":l.scope()["context_budget"]})
             }
@@ -315,7 +388,16 @@ impl Context<'_, '_> {
                     *offset,
                     *limit,
                     limits.0.bytes.saturating_sub(usage.bytes),
-                    usage.reads + 1 < limits.0.reads,
+                    usage.reads + 1 < limits.0.reads
+                        && (!processor.is_object()
+                            || usage.actions
+                                + usage.searches
+                                + if matches!(source, Selection::Draft { .. }) {
+                                    0
+                                } else {
+                                    3
+                                }
+                                < limits.0.actions),
                 )?;
                 usage.bytes += part.text.len();
                 usage.reads += 1;
@@ -328,6 +410,11 @@ impl Context<'_, '_> {
                 wire,
                 ..
             } => {
+                if processor.is_object()
+                    && wire.len() > decode::<usize>(l.scope()["context_budget"]["window"].clone())?
+                {
+                    return refuse("context_overflow");
+                }
                 usage.turns += 1;
                 usage.tokens += wire.len();
                 limits.check(&usage)?;
@@ -338,6 +425,9 @@ impl Context<'_, '_> {
                 response_sha256,
                 ..
             } => self.record_edits(&l, consumed, response_sha256)?,
+            Operation::TestRequest { .. }
+            | Operation::TestRunning { .. }
+            | Operation::Observed { .. } => self.test_transition(&l, op)?,
             Operation::Begin { execution, .. } => self.begin_upload(&l, execution)?,
             Operation::Part { chunk, .. } => self.add_part(&l, chunk)?,
             Operation::Seal { consumed, .. } => {
@@ -360,10 +450,17 @@ impl Context<'_, '_> {
                 json!({"kind":"context_ready","consumed":consumed})
             }
         };
-        if matches!(op, Operation::Poll { .. } | Operation::CandidatePoll { .. })
-            && l.scope()["editor"].is_object()
+        if matches!(
+            op,
+            Operation::Poll { .. }
+                | Operation::CandidatePoll { .. }
+                | Operation::ProcessorPoll { .. }
+        ) && l.scope()["editor"].is_object()
         {
             event["editor"] = l.scope()["editor"].clone();
+            if processor.is_object() {
+                event["compile_manifest_digest"] = l.scope()["compile_manifest_digest"].clone();
+            }
         }
         limits.check(&usage)?;
         self.advance(&mut l, op)?;

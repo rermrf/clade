@@ -14,6 +14,7 @@ pub mod baseline;
 pub mod candidate;
 mod canonical;
 mod evidence;
+pub mod processor;
 mod profile;
 
 pub use acceptance::*;

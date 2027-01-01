@@ -4,6 +4,7 @@ use super::{
     worktree::{self, Tree},
 };
 use clade_engine::device::{Grant, Mode, Tool};
+use clade_engine::project::processor::Recipe;
 use std::{process::Stdio, time::Duration};
 use tokio::{
     process::{Child, Command},
@@ -13,6 +14,7 @@ use tokio::{
 pub struct Container {
     host: String,
     id: String,
+    compiler: Option<Recipe>,
 }
 
 fn hex(id: &str) -> bool {
@@ -48,6 +50,12 @@ async fn output(cmd: &mut Command) -> Result<String> {
 }
 
 impl Container {
+    pub(super) fn require_pool(recipe: Recipe, image: &str) -> Result<()> {
+        if recipe.pooled() && std::env::var("CLADE_RUST_POOL_IMAGE").as_deref() != Ok(image) {
+            return Err("pool_not_registered");
+        }
+        Ok(())
+    }
     pub async fn launch(tree: &Tree, g: &Grant, host: &str, network: Option<&str>) -> Result<Self> {
         if !(host.starts_with("npipe:////./pipe/") || host.starts_with("unix:///")) {
             return Err("local_docker_required");
@@ -119,6 +127,7 @@ impl Container {
         let instance = Self {
             host: host.into(),
             id,
+            compiler: None,
         };
         if let Err(e) = output(docker(host).args(["start", &instance.id])).await {
             instance.close().await?;
@@ -135,32 +144,64 @@ impl Container {
         directory: Option<&std::path::Path>,
         until: std::time::Instant,
     ) -> Result<Self> {
+        Self::launch_isolated(host, image, instance, directory, until, None).await
+    }
+    pub(super) async fn launch_isolated(
+        host: &str,
+        image: &str,
+        instance: &str,
+        directory: Option<&std::path::Path>,
+        until: std::time::Instant,
+        compiler: Option<Recipe>,
+    ) -> Result<Self> {
         if !(host.starts_with("npipe:////./pipe/") || host.starts_with("unix:///")) || !hex(image) {
             return Err("invalid_executor");
+        }
+        let pooled = compiler.is_some_and(Recipe::pooled);
+        if let Some(recipe) = compiler {
+            Self::require_pool(recipe, image)?;
         }
         let image = format!("sha256:{image}");
         let mut command = docker(host);
         command.args([
             "create",
             "--pull=never",
-            "--init",
+            if pooled { "--init=false" } else { "--init" },
             "--read-only",
             "--network=none",
             "--rm",
             "--no-healthcheck",
             "--label",
             "clade.owner=candidate-v1",
-            "--user=1000:1000",
+            if pooled {
+                "--user=1001:1001"
+            } else {
+                "--user=1000:1000"
+            },
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             "--pids-limit=96",
-            "--cpus=1",
-            "--memory=768m",
-            "--tmpfs=/tmp:uid=1000,gid=1000,size=64m",
+            if pooled { "--cpus=2" } else { "--cpus=1" },
+            if pooled {
+                "--memory=4096m"
+            } else {
+                "--memory=768m"
+            },
+            if pooled {
+                "--tmpfs=/tmp:uid=1000,gid=1000,size=2048m,exec,nosuid,nodev"
+            } else if compiler.is_some() {
+                "--tmpfs=/tmp:uid=1000,gid=1000,size=64m,exec,nosuid,nodev"
+            } else {
+                "--tmpfs=/tmp:uid=1000,gid=1000,size=64m"
+            },
             "--workdir=/work",
             "--label",
             &format!("clade.instance={instance}"),
-            "--entrypoint=/bin/sleep",
+            if pooled {
+                "--entrypoint=/opt/clade/guard"
+            } else {
+                "--entrypoint=/bin/sleep"
+            },
         ]);
         if let Some(dir) = directory {
             command.args([
@@ -174,7 +215,7 @@ impl Container {
             .saturating_duration_since(std::time::Instant::now())
             .as_secs()
             .saturating_sub(4)
-            .min(25);
+            .min(if pooled { 90 } else { 25 });
         if seconds == 0 {
             return Err("timeout");
         }
@@ -185,6 +226,7 @@ impl Container {
         let container = Self {
             host: host.into(),
             id,
+            compiler,
         };
         let start = async {
             let identity = output(docker(host).args([
@@ -251,6 +293,53 @@ impl Container {
         output(docker(host).args(["rm", id])).await?;
         Ok(())
     }
+    pub(super) fn process(&self, args: &[&str]) -> Result<Child> {
+        let mut cmd = docker(&self.host);
+        cmd.args([
+            "exec",
+            "--user=1000:1000",
+            "-i",
+            &self.id,
+            "/usr/bin/env",
+            "-i",
+        ]);
+        for pair in self.compiler.ok_or("test_denied")?.environment() {
+            cmd.arg(pair);
+        }
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|_| "executor_spawn")
+    }
+    pub(super) async fn pulse(&self, until: std::time::Instant) -> Result<()> {
+        if self.compiler.is_some_and(Recipe::pooled) {
+            // Include the bounded Docker round trip, even on the final
+            // heartbeat where the 90s progress deadline limits the lease.
+            let remaining = until.saturating_duration_since(std::time::Instant::now());
+            let seconds = remaining.as_secs().saturating_sub(3).min(14);
+            if seconds == 0 {
+                return Err("timeout");
+            }
+            timeout(
+                Duration::from_secs(3),
+                output(docker(&self.host).args([
+                    "exec",
+                    "--user=1001:1001",
+                    &self.id,
+                    "/opt/clade/guard",
+                    &seconds.to_string(),
+                ])),
+            )
+            .await
+            .map_err(|_| "timeout")??;
+        }
+        Ok(())
+    }
+    pub(super) fn identity(&self) -> &str {
+        &self.id
+    }
     pub fn exec(&self, args: &[&str]) -> Result<Child> {
         docker(&self.host)
             .args(["exec", "-i", &self.id])
@@ -271,6 +360,50 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    #[cfg(feature = "processor-lab")]
+    #[tokio::test]
+    #[ignore = "dedicated registered Rust pool; wait for PID 1 without host renewals"]
+    async fn compiler_stops_after_lost_lease() {
+        let endpoint = std::env::var("CLADE_DOCKER_ENDPOINT").unwrap();
+        let image = std::env::var("CLADE_RUST_POOL_IMAGE").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let instance = uuid::Uuid::new_v4().to_string();
+        let until = std::time::Instant::now() + Duration::from_secs(90);
+        let c = Container::launch_isolated(
+            &endpoint,
+            &image,
+            &instance,
+            Some(tmp.path()),
+            until,
+            Some(Recipe::RustCliPool),
+        )
+        .await
+        .unwrap();
+        let check = async || {
+            output(docker(&endpoint).args([
+                "ps",
+                "--no-trunc",
+                "-aq",
+                "--filter",
+                &format!("id={}", c.id),
+            ]))
+            .await
+            .unwrap()
+        };
+        let result = async {
+            assert_eq!(check().await, c.id);
+            c.pulse(std::time::Instant::now() + Duration::from_secs(11))
+                .await?;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            Ok::<_, &'static str>(check().await.is_empty())
+        }
+        .await;
+        if result != Ok(true) {
+            c.close().await.unwrap();
+        }
+        assert_eq!(result, Ok(true));
+    }
 
     async fn concurrent_check(old: &Container, new: &Container, instance: &str) -> Result<()> {
         // Keep the same writer process alive across the old instance's cleanup.

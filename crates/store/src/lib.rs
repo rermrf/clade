@@ -466,7 +466,10 @@ impl Store {
             }
         };
         let result = match outcome {
-            Ok(result) => result,
+            Ok(result) => {
+                ctx.settle_tests()?;
+                result
+            }
             Err(Error::Refused(result)) => {
                 tx.batch_execute("ROLLBACK TO SAVEPOINT business")?;
                 #[cfg(feature = "simulation")]

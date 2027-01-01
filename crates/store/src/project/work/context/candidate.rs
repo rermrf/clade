@@ -3,9 +3,7 @@
 use super::*;
 use clade_engine::{
     delivery::sha256,
-    project::candidate::{
-        Baseline, CHUNK, Chunk, EditPlan, Edits, Execution, File, TEST, difference,
-    },
+    project::candidate::{Baseline, CHUNK, Chunk, EditPlan, Edits, Execution, File, difference},
 };
 
 pub(super) struct Snapshot {
@@ -24,10 +22,36 @@ pub(super) struct Prepared {
 }
 impl Snapshot {
     pub(super) fn build(self, b: &Value, device: &SourceId) -> Result<Prepared> {
+        if let Some(suite) = &self.plan.toolchain.processors {
+            let observed = self
+                .exec
+                .observation
+                .as_ref()
+                .ok_or_else(|| invalid("invalid_observation"))?;
+            if !observed.valid(suite)
+                || observed.reason != clade_engine::project::processor::Reason::Pass
+                || observed.attempt != self.fence.epoch
+                || observed.draft_or_commit != self.exec.response_sha256
+                || observed.input_manifest_digest
+                    != clade_engine::project::processor::projected(
+                        suite,
+                        &self.base,
+                        &self.exec.files,
+                    )
+                    .map_err(invalid)?
+            {
+                return refuse("invalid_observation");
+            }
+        }
         let edits = Edits {
             edits: self.bytes,
             test: self.exec.test.clone(),
         };
+        if let Some(suite) = &self.plan.toolchain.processors
+            && json!(&edits).to_string().len() > suite.limits.output
+        {
+            return refuse("output_overflow");
+        }
         if digest("edits", &edits).map_err(invalid)? != self.exec.response_sha256 {
             return refuse("response_mismatch");
         }
@@ -99,7 +123,8 @@ impl Context<'_, '_> {
         if round == 0 || execution.consumed != last {
             return refuse("stale_context");
         }
-        if execution.test.as_str() != TEST
+        self.check_observation(l, execution)?;
+        if execution.test.as_str() != plan.test_id()
             || execution.exit > 1
             || !sha256(&execution.response_sha256)
         {
@@ -156,6 +181,9 @@ impl Context<'_, '_> {
             .2
             .into_snapshot()
             .ok_or(Error::CorruptData)?;
+        if let Some(suite) = &plan.toolchain.processors {
+            self.verify_test_history(grant, fence, suite, &base, &exec)?;
+        }
         let rows=self.tx.query("SELECT path,part,sha256,content FROM clade.candidate_parts WHERE workspace=$1 AND digest=$2 AND epoch=$3 ORDER BY path COLLATE \"C\",part",&[&self.workspace.as_str(),&grant,&fence.epoch])?;
         let mut pieces = rows.iter();
         let mut bytes = Vec::new();
@@ -192,6 +220,36 @@ impl Context<'_, '_> {
             base,
             exec,
             bytes,
+        })
+    }
+    pub(super) fn draft_part(
+        &mut self,
+        l: &Lease,
+        draft: &str,
+        path: &str,
+        source: &Selection,
+    ) -> Result<Part> {
+        let plan = l.editor()?;
+        let exec = self
+            .upload_manifest(l)?
+            .ok_or_else(|| invalid("manifest_required"))?;
+        if !plan.controlled()
+            || draft != exec.response_sha256
+            || !plan.writes.iter().any(|w| w.path == path)
+        {
+            return refuse("source_denied");
+        }
+        let snapshot = self.materials(&l.hash, &l.fence, &l.bundle, exec)?;
+        let file = snapshot
+            .bytes
+            .iter()
+            .find(|f| f.path == path)
+            .ok_or_else(|| invalid("source_denied"))?;
+        let text = file.text.clone();
+        snapshot.build(&l.bundle, &l.device)?;
+        Ok(Part {
+            reference: json!({"class":"draft","source":source,"byte_range":[0,text.len()],"sha256":hash(text.as_bytes())}),
+            text,
         })
     }
     pub(super) fn snapshot(&mut self, l: &Lease, consumed: &str) -> Result<Snapshot> {
@@ -380,7 +438,7 @@ impl Context<'_, '_> {
     }
 }
 impl Lease {
-    fn editor(&self) -> Result<EditPlan> {
+    pub(super) fn editor(&self) -> Result<EditPlan> {
         if self.reader.capability.mode != clade_engine::device::Mode::Edit
             || !self.scope()["editor"].is_object()
         {

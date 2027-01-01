@@ -741,6 +741,7 @@ mod tests {
                 })
                 .collect(),
             toolchain: Toolchain {
+                processors: None,
                 image_digest: hash(b"test"),
                 tools: vec![component(TEST), component(EDITOR)],
                 lock_inputs: vec![LockInput {

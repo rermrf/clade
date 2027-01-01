@@ -12,12 +12,18 @@ struct Attestation<'a> {
     statement: String,
     id: EventId,
     logs: &'a Value,
+    processor_log: Option<(String, String)>,
 }
 impl Verifier for Attestation<'_> {
     fn authentic(&self, _: &Issuer, id: &EventId, digest: &str) -> bool {
         self.id == *id && self.statement == digest
     }
     fn log_matches(&self, id: &EventId, sha: &str) -> bool {
+        if let Some((key, sha256)) = &self.processor_log
+            && key == id.as_str()
+        {
+            return sha256 == sha;
+        }
         self.logs[id.as_str()]
             .as_str()
             .is_some_and(|s| !s.is_empty() && s.len() <= 4096 && hash(s.as_bytes()) == sha)
@@ -182,7 +188,56 @@ impl State {
         }
         let evidence: Record<EvidenceSet> = decode(proof["evidence"].clone())?;
         let inputs = self.inputs(op)?;
+        let processor_log = if let Some(suite) = &self.profile.body.selected.toolchain.processors {
+            use clade_engine::project::processor::{CheckGrant, Observation};
+            let grant: CheckGrant = decode(request["verification_grant"].clone())?;
+            let observed: Observation =
+                decode(proof["observation"].clone()).map_err(|_| invalid("missing_observation"))?;
+            let log = proof["processor_log_hex"]
+                .as_str()
+                .ok_or_else(|| invalid("invalid_provenance"))?;
+            require(
+                !log.is_empty()
+                    && log.len() <= 2 * (suite.limits.log_bytes + 4170)
+                    && log.len().is_multiple_of(2)
+                    && log
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                "invalid_provenance",
+            )?;
+            let raw = (0..log.len())
+                .step_by(2)
+                .map(|i| {
+                    u8::from_str_radix(&log[i..i + 2], 16)
+                        .map_err(|_| invalid("invalid_provenance"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            clade_engine::project::processor::LogHeader::validate(
+                &raw,
+                &observed,
+                suite.limits.log_bytes,
+            )
+            .map_err(invalid)?;
+            let statement = &evidence.body.statement;
+            require(
+                observed.verifies(&grant, suite)
+                    && observed.log_sha256 == hash(&raw)
+                    && observed.started >= statement.started_ms
+                    && observed.ended <= statement.finished_ms
+                    && statement.results.iter().any(|r| {
+                        r.check_ref == suite.test.component()
+                            && r.exit == observed.exit
+                            && r.log_ref.as_str() == observed.log_ref
+                            && r.log_sha256 == observed.log_sha256
+                    }),
+                "invalid_observation",
+            )?;
+            Some((observed.log_ref, observed.log_sha256))
+        } else {
+            None
+        };
         let attestation = Attestation {
+            processor_log,
             statement: text(&proof["statement"])?.into(),
             id: decode(proof["attestation"].clone())?,
             logs: &proof["logs"],

@@ -1,6 +1,7 @@
 //! Trusted host for a structured, offline editor. Only approved baseline bytes
 //! enter the model request. Neither untrusted child can write the snapshot.
 mod checkout;
+pub(crate) mod processor;
 use super::{Client, Result, container::Container};
 use clade_engine::{
     delivery::sha256,
@@ -59,6 +60,7 @@ impl Session<'_> {
         image: &str,
         dir: Option<&Path>,
         input: &[u8],
+        adapter: Option<&clade_engine::project::processor::Suite>,
     ) -> Result<(Vec<u8>, u8)> {
         self.renew().await?;
         let container = Container::isolated(
@@ -69,23 +71,37 @@ impl Session<'_> {
             self.until,
         )
         .await?;
-        let step_end = Instant::now() + Duration::from_secs(20);
+        let step_end = Instant::now()
+            + Duration::from_millis(adapter.map_or(20000, |p| p.limits.step_ms.into()));
         let task = async {
             self.renew().await?;
-            let args = if dir.is_some() {
-                ["node", "--test"]
+            let args: &[&str] = if let Some(p) = adapter {
+                p.model.recipe.argv(p.model.role)?
+            } else if dir.is_some() {
+                &["node", "--test"]
             } else {
-                ["node", "/opt/clade/session.cjs"]
+                &["node", "/opt/clade/session.cjs"]
             };
-            let mut child = container.exec(&args)?;
+            let mut child = if adapter.is_some() {
+                container.exec(&[
+                    "/usr/bin/env",
+                    "-i",
+                    "PATH=/usr/local/bin:/usr/bin:/bin",
+                    "HOME=/tmp",
+                    args[0],
+                ])?
+            } else {
+                container.exec(args)?
+            };
             let mut stdin = child.stdin.take().ok_or("stdio")?;
-            let mut stdout = child.stdout.take().ok_or("stdio")?.take(524289);
+            let max = adapter.map_or(524288, |p| p.limits.output);
+            let mut stdout = child.stdout.take().ok_or("stdio")?.take(max as u64 + 1);
             let job = async {
                 stdin.write_all(input).await.map_err(|_| "stdio")?;
                 drop(stdin);
                 let mut out = Vec::new();
                 stdout.read_to_end(&mut out).await.map_err(|_| "stdio")?;
-                if out.len() > 524288 {
+                if out.len() > max {
                     return Err("frame_limit");
                 }
                 let status = child.wait().await.map_err(|_| "executor_failed")?;
@@ -119,7 +135,7 @@ impl Session<'_> {
         grant: &Value,
         plan: &EditPlan,
     ) -> Result<Value> {
-        let parts: Vec<Part> =
+        let mut parts: Vec<Part> =
             serde_json::from_value(grant["parts"].clone()).map_err(|_| "invalid_grant")?;
         let mut tree = tokio::time::timeout_at(
             self.until.into(),
@@ -127,6 +143,15 @@ impl Session<'_> {
         )
         .await
         .map_err(|_| "timeout")??;
+        let adapter = plan.toolchain.processors.as_ref();
+        let mut reads = vec![];
+        if adapter.is_some() {
+            if grant["compile_manifest_digest"] != tree.manifest()? {
+                return Err("baseline_mismatch");
+            }
+            self.renew().await?;
+            self.read_sources(grant, &mut parts, &mut reads).await?;
+        }
         let wire = assemble(&self.fence, 1, &parts)?;
         let turn = self
             .call(Operation::Turn {
@@ -135,7 +160,7 @@ impl Session<'_> {
                     .as_str()
                     .ok_or("invalid_grant")?
                     .to_string(),
-                reads: vec![],
+                reads,
                 wire: wire.clone(),
             })
             .await?;
@@ -148,7 +173,7 @@ impl Session<'_> {
             return Err("input_mismatch");
         }
         let (reply, _) = self
-            .execute(&plan.model_image, None, wire.as_bytes())
+            .execute(&plan.model_image, None, wire.as_bytes(), adapter)
             .await?;
         let edits: Edits = serde_json::from_slice(&reply).map_err(|_| "invalid_edits")?;
         if serde_json::from_slice::<Value>(&reply).ok() != Some(json!(edits)) {
@@ -163,11 +188,25 @@ impl Session<'_> {
             response_sha256: response_sha256.clone(),
         })
         .await?;
-        let (_, exit) = self
-            .execute(&plan.toolchain.image_digest, Some(&tree.dir), &[])
-            .await?;
         let files = tree.collect()?;
+        let (exit, observation) = if let Some(suite) = adapter {
+            let observation = self
+                .test(suite, &tree, root, &response_sha256, &files)
+                .await?;
+            if observation.reason != clade_engine::project::processor::Reason::Pass {
+                return Err("self_test_failed");
+            }
+            (0, Some(Box::new(observation)))
+        } else {
+            (
+                self.execute(&plan.toolchain.image_digest, Some(&tree.dir), &[], None)
+                    .await?
+                    .1,
+                None,
+            )
+        };
         let execution = Execution {
+            observation,
             consumed: consumed.clone(),
             files: files.iter().map(Upload::from).collect(),
             test: edits.test,
@@ -227,18 +266,39 @@ impl Client {
         model: String,
         test: String,
     ) -> Result<Value> {
+        let registered = cap.model.as_str() == clade_engine::project::processor::MODEL;
         if !cap.valid()
-            || cap.model.as_str() != EDITOR
+            || (registered && !self.native)
+            || (!registered && cap.model.as_str() != EDITOR)
             || cap.mode != Mode::Edit
             || !sha256(&model)
             || !sha256(&test)
         {
             return Err("invalid_editor");
         }
-        let command = Operation::CandidatePoll {
-            capability: cap.clone(),
-            model_image: model.clone(),
-            test_image: test.clone(),
+        let binding = if registered {
+            Some(
+                std::env::var("CLADE_PROCESSORS_DIGEST")
+                    .ok()
+                    .filter(|v| sha256(v))
+                    .ok_or("invalid_processors")?,
+            )
+        } else {
+            None
+        };
+        let command = if let Some(key) = &binding {
+            Operation::ProcessorPoll {
+                capability: cap.clone(),
+                processors: key.clone(),
+                model_image: model.clone(),
+                test_image: test.clone(),
+            }
+        } else {
+            Operation::CandidatePoll {
+                capability: cap.clone(),
+                model_image: model.clone(),
+                test_image: test.clone(),
+            }
         };
         let client = self.clone();
         let start = Instant::now();
@@ -260,6 +320,14 @@ impl Client {
             || !matches!(grant["origin"].as_str(), Some("fixture" | "lab"))
         {
             return Err("invalid_grant");
+        }
+        match (&plan.toolchain.processors, binding) {
+            (None, None) => {}
+            (Some(s), Some(key)) if s.fingerprint()? == key && s.model.image_digest == model => {
+                s.tools(&plan.toolchain)?;
+                Container::require_pool(s.test.recipe, &test)?;
+            }
+            _ => return Err("invalid_processors"),
         }
         let fence = serde_json::from_value(grant["fence"].clone()).map_err(|_| "invalid_grant")?;
         let until = start

@@ -2,6 +2,10 @@
 
 Clade 是一个 Rust 2024 workspace。基于 [RFC](docs/Clade-Rust-RFC.md) 的 M0–M5，M5.5.1 新增了非 CSV 需求、设计和计划的草稿读写。已有执行和交付流程仍使用原有审批与验证契约。阶段记录见[实施计划](docs/changes/clade/plan.md)。
 
+## M5.5.G2 受控单次执行
+
+`clade-agentd processed-once` 按登记版本执行 Rust、Go 或 TypeScript 的固定自测入口。模型按需读取已授权片段，编译器只读单独签定的输入。设备自测只供参考，独立验证从封存的 Git 提交重建。真实 Clade CLI 冷编译使用单独登记的离线 Rust 池。见[镜像准备、运行与验收](fixtures/m5-5/processors/README.md)和[阶段记录](docs/changes/clade-m5-5/plan.md#g2-final)。本阶段使用合成单轮回复。
+
 ## M5.5.G1：原生 Git 基线
 
 工作区所有者可通过 `clade baseline` 登记原生 SHA-1 或 SHA-256 的完整只读基线，按不可变引用复验、保留和回收。`clade-agentd native-once` 仅处理显式新版授权，仍沿用受控试验编辑器。见[登记与恢复步骤](fixtures/m5-5/README.md#native)。

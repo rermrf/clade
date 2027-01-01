@@ -89,11 +89,21 @@ impl Context<'_, '_> {
             let editor = &bundle["scope"]["editor"];
             match op {
                 Operation::Poll { .. } if editor.is_null() => {}
+                Operation::ProcessorPoll {
+                    processors,
+                    model_image,
+                    test_image,
+                    ..
+                } if native
+                    && bundle["scope"]["processors_digest"] == *processors
+                    && editor["model_image"] == *model_image
+                    && editor["toolchain"]["image_digest"] == *test_image => {}
                 Operation::CandidatePoll {
                     model_image,
                     test_image,
                     ..
-                } if editor["model_image"] == *model_image
+                } if editor["toolchain"].get("processors").is_none()
+                    && editor["model_image"] == *model_image
                     && editor["toolchain"]["image_digest"] == *test_image => {}
                 _ => continue,
             }
@@ -131,6 +141,13 @@ impl Context<'_, '_> {
             usage.reads += parts.len();
             let mut reserve = usage.clone();
             reserve.turns += 1;
+            if let Some(output) = lease.scope()["context_budget"]["processor"]["output"].as_u64() {
+                reserve.output_reserved += output as usize;
+                reserve.tests += 1;
+                reserve.actions += 3;
+                let pending:i64=self.tx.query_one("SELECT count(*) FROM clade.context_requests WHERE workspace=$1 AND digest=$2 AND reserved",&[&ws,&lease.hash])?.get(0);
+                reserve.actions += pending as usize;
+            }
             reserve.tokens += assemble(&lease.fence, 1, &parts).map_err(invalid)?.len();
             if Limits::from_scope(lease.scope(), lease.reader.turns)?
                 .check(&reserve)
@@ -140,6 +157,9 @@ impl Context<'_, '_> {
                 continue;
             }
             let prior: i64 = row.get(2);
+            if prior > 0 {
+                self.interrupt_test(&lease.hash, prior, "expired")?;
+            }
             self.tx.execute("UPDATE clade.work_attempts SET status=CASE WHEN epoch=0 THEN 'claimed' ELSE 'expired' END WHERE workspace=$1 AND digest=$2 AND epoch=$3",&[&ws,&lease.hash,&prior])?;
             self.tx.execute(
                 "INSERT INTO clade.work_attempts VALUES($1,$2,$3,$4,$5,$6,$7,$8,'leased')",
@@ -205,10 +225,16 @@ impl Context<'_, '_> {
             Operation::Seal { .. } => status = "sealed",
             Operation::Failed { .. } => status = "paused",
             Operation::Heartbeat { .. } => l.deadline = l.expires.min(now + LEASE),
-            Operation::Search { .. } | Operation::CandidatePoll { .. } | Operation::Poll { .. } => {
+            Operation::Search { .. }
+            | Operation::CandidatePoll { .. }
+            | Operation::ProcessorPoll { .. }
+            | Operation::Poll { .. } => {
                 return Ok(());
             }
             _ => l.progress = now,
+        }
+        if status == "paused" {
+            self.interrupt_test(&l.hash, l.fence.epoch, "failure")?;
         }
         self.tx.execute("UPDATE clade.work_attempts SET status=$4,deadline=$5,progress=$6 WHERE workspace=$1 AND digest=$2 AND epoch=$3",
             &[&self.workspace.as_str(),&l.hash,&l.fence.epoch,&status,&l.deadline,&l.progress])?;
@@ -244,6 +270,9 @@ impl Context<'_, '_> {
             ("paused" | "queued" | "leased", Control::Cancel) => "cancelled",
             _ => return refuse("invalid_transition"),
         };
+        if row.get::<_, &str>(1) == "leased" {
+            self.interrupt_test(&card.hash, cmd.epoch, next)?;
+        }
         self.tx.execute("UPDATE clade.work_attempts SET status=$4 WHERE workspace=$1 AND digest=$2 AND epoch=$3",&[&ws,&card.hash,&cmd.epoch,&next])?;
         Ok(json!({"status":next,"epoch":cmd.epoch}))
     }

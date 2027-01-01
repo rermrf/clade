@@ -171,6 +171,13 @@ impl<'a> Remote<'a> {
     pub(super) fn send(&self, s: &State, op: Op, req: &Value) -> Result<()> {
         let (role, key) = self.role(op)?;
         let mut body = json!({"request":req});
+        if let Some(g) = req.get("verification_grant") {
+            let grant: clade_engine::project::processor::CheckGrant = decode(g.clone())?;
+            let key = credential(role, key)?;
+            body["dispatch_mac"] = json!(clade_engine::project::candidate::hex(
+                &grant.tag(key.as_bytes()).map_err(invalid)?
+            ));
+        }
         // The local checkers use a separate read-only service mount. Only an
         // approved publish_ref may transfer a complete candidate to hosting.
         if op == Op::PublishRef {

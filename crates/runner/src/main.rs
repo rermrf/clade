@@ -24,7 +24,12 @@ async fn run() -> Result<(), &'static str> {
     let [action, path] = args.as_slice() else {
         return Err("usage");
     };
-    if action != "native-once" && action != "once" && action != "watch" && action != "context" {
+    if action != "processed-once"
+        && action != "native-once"
+        && action != "once"
+        && action != "watch"
+        && action != "context"
+    {
         return Err("usage");
     }
     if std::fs::metadata(path)
@@ -50,7 +55,13 @@ async fn run() -> Result<(), &'static str> {
         println!("{result}");
         return Ok(());
     }
-    let client = if action == "native-once" {
+    let registered = cap.model.as_str() == clade_engine::project::processor::MODEL;
+    if registered != (action == "processed-once") {
+        return Err("invalid_editor");
+    }
+    let client = if registered {
+        client.native_snapshot()
+    } else if action == "native-once" {
         if cap.model.as_str() != clade_engine::project::candidate::EDITOR {
             return Err("invalid_editor");
         }
@@ -64,22 +75,23 @@ async fn run() -> Result<(), &'static str> {
     let network = env::var("CLADE_MODEL_NETWORK").ok();
     let mut failures = 0;
     loop {
-        let attempt = if cap.model.as_str() == clade_engine::project::candidate::EDITOR {
-            client
-                .candidate_once(
-                    &cap,
-                    &repo,
-                    &root,
-                    &host,
-                    setting("CLADE_MODEL_IMAGE")?,
-                    setting("CLADE_TEST_IMAGE")?,
-                )
-                .await
-        } else {
-            client
-                .once(&cap, &repo, &root, &host, network.as_deref())
-                .await
-        };
+        let attempt =
+            if registered || cap.model.as_str() == clade_engine::project::candidate::EDITOR {
+                client
+                    .candidate_once(
+                        &cap,
+                        &repo,
+                        &root,
+                        &host,
+                        setting("CLADE_MODEL_IMAGE")?,
+                        setting("CLADE_TEST_IMAGE")?,
+                    )
+                    .await
+            } else {
+                client
+                    .once(&cap, &repo, &root, &host, network.as_deref())
+                    .await
+            };
         let delay = match attempt {
             Ok(result) => {
                 if result["idle"] != true || action != "watch" {

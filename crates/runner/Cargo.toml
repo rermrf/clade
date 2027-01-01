@@ -8,6 +8,10 @@ publish = false
 name = "clade-agentd"
 path = "src/main.rs"
 
+[features]
+# Opt-in integration fixtures only, not part of the existing M4 image suite.
+processor-lab = []
+
 [dependencies]
 clade-engine = { path = "../engine" }
 serde.workspace = true

@@ -6,7 +6,9 @@ const {pipeline} = require('node:stream/promises');
 const {once} = require('node:events');
 const {resolve} = require('node:path');
 
-const [project,id,agent,check]=process.argv.slice(2);
+const [project,id,agent,check,...processors]=process.argv.slice(2);
+assert.ok(processors.length===0 || processors.length===2);
+for(const key of processors)assert.match(key,/^sha256:[a-f0-9]{64}$/);
 const endpoint=process.env.CLADE_DOCKER_ENDPOINT;
 assert.match(endpoint,/^(npipe:\/\/\/\/\.\/pipe\/|unix:\/\/\/)/);
 assert.match(project,/^clade-pg-[0-9a-f]{32}$/);
@@ -66,7 +68,12 @@ async function prepare() {
   }
   docker('exec',id,'chmod','755',agentPath,'/app/check');
   await importImage(image);
-  for(const digest of [process.env.CLADE_MODEL_IMAGE, process.env.CLADE_TEST_IMAGE]) {
+  if(processors.length){
+    docker('cp',resolve('fixtures/m5-5/processors/cap.json'),id+':/app/processor-cap.json');
+    docker('exec',id,'mkdir','-p','/app/fixtures/m5-5/processors');
+    docker('cp',resolve('fixtures/m5-5/processors/catalog.json'),id+':/app/fixtures/m5-5/processors/catalog.json');
+  }
+  for(const digest of [process.env.CLADE_MODEL_IMAGE, process.env.CLADE_TEST_IMAGE,...processors.map(k=>k.slice(7))]) {
     assert.match(digest,/^[a-f0-9]{64}$/);
     const key='sha256:'+digest;
     await importImage(key);

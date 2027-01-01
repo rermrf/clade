@@ -108,6 +108,7 @@ fn sum(domain: &str, v: &impl Serialize) -> Result<String> {
 
 struct State {
     binding: Binding,
+    execution_end: u64,
     grant: String,
     dev: Value,
     reference: String,
@@ -226,6 +227,36 @@ impl State {
             _ => return refuse("invalid_operation"),
         }
         if matches!(op, Op::Verify | Op::Ci) {
+            if let Some(suite) = &self.profile.body.selected.toolchain.processors {
+                use clade_engine::project::{
+                    candidate::Upload,
+                    processor::{CheckGrant, projected},
+                };
+                let checked = self.commit()?;
+                let plan = &self.dev["scope"]["editor"];
+                let inputs = self
+                    .material
+                    .edits
+                    .iter()
+                    .map(Upload::from)
+                    .collect::<Vec<_>>();
+                let grant = CheckGrant {
+                    invocation: self.id(op)?,
+                    principal: self.reg.body.issuer.clone(),
+                    grant: self.grant.clone(),
+                    plan_digest: digest_version("check_plan", plan, 2).map_err(invalid)?,
+                    profile: self.profile.reference().map_err(invalid)?,
+                    acceptance: self.spec.reference().map_err(invalid)?,
+                    head: decode(checked["head"].clone())?,
+                    tree: decode(checked["tree"].clone())?,
+                    commit_sha256: hash(text(&checked["commit"])?.as_bytes()),
+                    manifest: projected(suite, &self.material.base, &inputs).map_err(invalid)?,
+                    issued_ms: now,
+                    deadline_ms: self.execution_end.min(now + u64::from(suite.test_ms())),
+                };
+                req["verification_grant"] = json!(grant);
+                req["processors"] = json!(suite);
+            }
             req["inputs"] = json!(self.inputs(op)?);
             req["spec"] = json!(self.spec.body);
             req["issuer"] = json!({"principal":self.reg.body.issuer,"registry_rev":self.reg.rev,"verifier_digest":self.reg.body.verifier_digest});
@@ -239,6 +270,19 @@ impl State {
 }
 
 impl Context<'_, '_> {
+    // Include time consumed before sealing. Only a separately signed
+    // forensic grant has its own start time; replay uses the stored instant.
+    fn execution_end(&mut self, dev: &Value, grant: &str) -> Result<u64> {
+        let expires = decode::<u64>(dev["expires_at"].clone())?;
+        if !dev["scope"]["processors_digest"].is_string() {
+            return Ok(expires);
+        }
+        let start:i64=self.tx.query_one("SELECT floor(extract(epoch FROM recorded)*1000)::bigint
+            FROM clade.work_grants WHERE workspace=$1 AND digest=$2 AND effect IN ('activate','forensics')",
+            &[&self.workspace.as_str(),&grant])?.get(0);
+        let seconds = decode::<u64>(dev["scope"]["budget"]["seconds"].clone())?;
+        Ok(expires.min((start as u64).saturating_add(seconds.saturating_mul(1000))))
+    }
     fn publication_binding(&mut self, repo: &RepositoryId) -> Result<Binding> {
         let row=self.tx.query_opt("SELECT repository_id,config FROM clade.publication_bindings WHERE workspace=$1 AND repo_id=$2",&[&self.workspace.as_str(),&repo.as_str()])?.ok_or_else(||invalid("publication_disabled"))?;
         let policy: Binding = from_record(row.get(1))?;
@@ -276,31 +320,41 @@ impl Context<'_, '_> {
                 }),
             "missing_check",
         )?;
-        for (role, id) in [
-            ("materialize", "materialize"),
-            ("verify", "checker"),
-            ("review", "review"),
-        ] {
+        for (role, id) in [("materialize", "materialize"), ("review", "review")] {
             require(
                 dev["scope"]["after_seal"][role]["handler"]
                     == json!(clade_engine::project::candidate::component(id)),
                 "unsupported_handler",
             )?;
         }
-        require(
-            profile
-                .body
-                .selected
-                .handlers
-                .iter()
-                .filter(|h| matches!(h.stage, Stage::Candidate | Stage::Pr))
-                .all(|h| {
-                    h.component == clade_engine::project::candidate::component("checker")
-                        && h.params.is_empty()
-                        && h.parameter_schema.as_str() == "fixed"
-                }),
-            "unsupported_handler",
-        )?;
+        if let Some(suite) = &profile.body.selected.toolchain.processors {
+            suite.validate(&profile.body.selected).map_err(invalid)?;
+            require(
+                dev["scope"]["after_seal"]["verify"]["handler"] == json!(suite.verify.component())
+                    && dev["scope"]["processors_digest"] == suite.fingerprint().map_err(invalid)?,
+                "unsupported_handler",
+            )?;
+        } else {
+            require(
+                dev["scope"]["after_seal"]["verify"]["handler"]
+                    == json!(clade_engine::project::candidate::component("checker")),
+                "unsupported_handler",
+            )?;
+            require(
+                profile
+                    .body
+                    .selected
+                    .handlers
+                    .iter()
+                    .filter(|h| matches!(h.stage, Stage::Candidate | Stage::Pr))
+                    .all(|h| {
+                        h.component == clade_engine::project::candidate::component("checker")
+                            && h.params.is_empty()
+                            && h.parameter_schema.as_str() == "fixed"
+                    }),
+                "unsupported_handler",
+            )?;
+        }
         let (base, edits, record) = self.sealed_files(&dev, reference)?;
         let original = dev["restricted"]
             .get("original")
@@ -329,6 +383,7 @@ impl Context<'_, '_> {
         let state = State {
             stopped,
             binding,
+            execution_end: self.execution_end(&dev, &c.hash)?,
             grant: c.hash,
             dev,
             reference: reference.into(),
@@ -554,6 +609,9 @@ impl Store {
             let current=c.same_state(cmd,&s,op)?;
             require(c.sent(&s.reference,op)?.is_none(),"possibly_sent")?;
             let mut request=current.request(op,c.now()?)?;
+            if let Some(g)=request.get("verification_grant"){
+                require(decode::<u64>(g["deadline_ms"].clone())?>c.now()?.saturating_add(6000),"insufficient_time")?;
+            }
             let approval=if op.purpose().is_some(){
                 let hash=c.consume(&current,cmd,op)?;
                 let end:i64=c.tx.query_one("SELECT (bundle->>'expires_at')::bigint FROM clade.work_orders WHERE workspace=$1 AND digest=$2",&[&c.workspace.as_str(),&hash])?.get(0);
@@ -748,6 +806,7 @@ impl Context<'_, '_> {
         };
         let state = State {
             binding,
+            execution_end: self.execution_end(&dev, grant)?,
             grant: grant.into(),
             dev,
             reference: reference.into(),

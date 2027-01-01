@@ -4,7 +4,7 @@ use clade_engine::{
     fixed::covers,
     project::{
         FileOp, GitOid,
-        candidate::{FILE_MAX, File, TEST, check_paths, portable, tree_objects},
+        candidate::{FILE_MAX, File, check_paths, portable, tree_objects},
     },
 };
 use std::{
@@ -135,11 +135,20 @@ impl Snapshot {
         plan: &EditPlan,
         parts: &[Part],
     ) -> Result<Self> {
+        Self::export(repo, root, fence.instance.as_str(), plan, parts, None).await
+    }
+    pub(super) async fn export(
+        repo: &Path,
+        root: &Path,
+        id: &str,
+        plan: &EditPlan,
+        parts: &[Part],
+        target: Option<(&GitOid, &GitOid, &str)>,
+    ) -> Result<Self> {
         check(root, true)?;
         check(repo, true)?;
         let repo = repo.canonicalize().map_err(|_| "invalid_repo")?;
         let root = root.canonicalize().map_err(|_| "invalid_root")?;
-        let id = fence.instance.as_str();
         if uuid::Uuid::parse_str(id)
             .map_err(|_| "invalid_instance")?
             .to_string()
@@ -161,16 +170,36 @@ impl Snapshot {
         {
             return Err("baseline_mismatch");
         }
-        let base = plan.base.value.as_str();
+        let (commit_id, tree_id) = target.map_or((&plan.base, &plan.base_tree), |(h, t, _)| (h, t));
+        if !commit_id.valid()
+            || !tree_id.valid()
+            || commit_id.algorithm != format
+            || tree_id.algorithm != format
+        {
+            return Err("invalid_checkout");
+        }
+        let base = commit_id.value.as_str();
         let commit = git(&repo, &["cat-file", "commit", base]).await?;
-        if format.object("commit", &commit) != plan.base
-            || plan
-                .snapshot
-                .as_ref()
-                .is_some_and(|r| r.commit_sha256 != hash(&commit))
-            || !commit.starts_with(format!("tree {}\n", plan.base_tree.value.as_str()).as_bytes())
+        if format.object("commit", &commit) != *commit_id
+            || plan.snapshot.as_ref().is_some_and(|r| {
+                target.map_or(&r.commit_sha256[..], |(_, _, sha)| sha) != hash(&commit)
+            })
+            || !commit.starts_with(format!("tree {}\n", tree_id.value.as_str()).as_bytes())
         {
             return Err("baseline_mismatch");
+        }
+        if target.is_some() {
+            let raw = std::str::from_utf8(&commit).map_err(|_| "invalid_commit")?;
+            let parents = raw
+                .split_once("\n\n")
+                .ok_or("invalid_commit")?
+                .0
+                .lines()
+                .filter_map(|l| l.strip_prefix("parent "))
+                .collect::<Vec<_>>();
+            if parents != [plan.base.value.as_str()] {
+                return Err("base_mismatch");
+            }
         }
         let tree = git(&repo, &["ls-tree", "-r", "-z", base]).await?;
         let mut pairs = vec![];
@@ -185,7 +214,24 @@ impl Snapshot {
                 algorithm: format,
                 value: blob.to_owned().try_into()?,
             };
-            if portable(path) && covers(&plan.allowed_reads, path) {
+            if let Some(suite) = &plan.toolchain.processors {
+                if suite.compile.iter().any(|p| p == path) {
+                    if !portable(path) || !key.valid() {
+                        return Err("invalid_checkout");
+                    }
+                    let bytes = git(&repo, &["cat-file", "blob", key.value.as_str()]).await?;
+                    if bytes.len() > FILE_MAX
+                        || bytes.contains(&0)
+                        || format.object("blob", &bytes) != key
+                    {
+                        return Err("baseline_mismatch");
+                    }
+                    original.insert(
+                        path.into(),
+                        String::from_utf8(bytes).map_err(|_| "invalid_file")?,
+                    );
+                }
+            } else if portable(path) && covers(&plan.allowed_reads, path) {
                 let file = parts
                     .iter()
                     .find(|p| p.reference["source"] == "baseline" && p.reference["path"] == path)
@@ -199,12 +245,13 @@ impl Snapshot {
             }
             pairs.push((path, key));
         }
-        if tree_objects(&pairs, format, plan.snapshot.is_some())?.0 != plan.base_tree
-            || original.len()
-                != parts
-                    .iter()
-                    .filter(|p| p.reference["source"] == "baseline")
-                    .count()
+        if tree_objects(&pairs, format, plan.snapshot.is_some())?.0 != *tree_id
+            || !plan.controlled()
+                && original.len()
+                    != parts
+                        .iter()
+                        .filter(|p| p.reference["source"] == "baseline")
+                        .count()
         {
             return Err("baseline_mismatch");
         }
@@ -217,6 +264,15 @@ impl Snapshot {
             ),
             plan.snapshot.is_some(),
         )?;
+        if plan.controlled()
+            && plan.toolchain.lock_inputs.iter().any(|l| {
+                original
+                    .get(&l.path)
+                    .is_none_or(|t| hash(t.as_bytes()) != l.sha256)
+            })
+        {
+            return Err("baseline_mismatch");
+        }
         let dir = root.join(id);
         fs::create_dir(&dir).map_err(|_| "tree_exists")?;
         for (path, text) in &original {
@@ -231,7 +287,7 @@ impl Snapshot {
         Ok(tree)
     }
     pub fn edit(&mut self, plan: &EditPlan, edits: &Edits) -> Result<()> {
-        if edits.test.as_str() != TEST {
+        if edits.test.as_str() != plan.test_id() {
             return Err("test_denied");
         }
         plan.validate(&edits.edits.iter().map(Upload::from).collect::<Vec<_>>())?;
@@ -243,7 +299,12 @@ impl Snapshot {
             } else {
                 FileOp::Add
             };
-            if file.text.contains('\0')
+            if plan
+                .toolchain
+                .processors
+                .as_ref()
+                .is_some_and(|s| !s.compile.contains(&file.path))
+                || file.text.contains('\0')
                 || old == Some(&file.text)
                 || !plan
                     .writes
@@ -270,6 +331,19 @@ impl Snapshot {
         }
         self.collect()?;
         Ok(())
+    }
+    pub fn manifest(&self) -> Result<String> {
+        self.collect()?;
+        let files = self
+            .expected
+            .iter()
+            .map(|(path, text)| Upload {
+                path: path.clone(),
+                bytes: text.len(),
+                sha256: hash(text.as_bytes()),
+            })
+            .collect::<Vec<_>>();
+        clade_engine::project::processor::manifest(&files)
     }
     pub fn collect(&self) -> Result<Vec<File>> {
         let mut out = Files::new();

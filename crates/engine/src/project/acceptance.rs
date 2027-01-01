@@ -169,6 +169,20 @@ impl Record<AcceptanceSpec> {
             return Err("invalid_task");
         }
         // Task IDs are sorted for hashing, not necessarily topologically.
+        if let Some(suite) = &cap.toolchain.processors
+            && !spec.criteria.iter().any(|c| {
+                c.required
+                    && c.stages.contains(&Stage::Candidate)
+                    && (!cap.handlers.iter().any(|h| h.stage == Stage::Pr)
+                        || c.stages.contains(&Stage::Pr))
+                    && c.rule.check == suite.test.component()
+                    && c.rule.timeout_ms == suite.test_ms()
+                    && c.rule.expected == Observation::Exit(0)
+                    && c.rule.matcher_ref == Matcher::EqualV1
+            })
+        {
+            return Err("missing_check");
+        }
         let mut resolved = BTreeSet::new();
         while resolved.len() < spec.tasks.len() {
             let before = resolved.len();

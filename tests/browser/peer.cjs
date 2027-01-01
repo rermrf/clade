@@ -100,6 +100,12 @@ async function main() {
           assert.equal(item.Config.Labels['clade.instance'],instance);
           assert.equal(item.Config.Labels['clade.owner'],'candidate-v1');
           assert.equal(item.HostConfig.NetworkMode,'none');
+          assert.equal(item.HostConfig.Privileged,false);
+          assert.equal(item.HostConfig.ReadonlyRootfs,true);
+          assert.equal(item.Config.User,'1000:1000');
+          assert.ok(item.HostConfig.CapDrop.some(cap=>cap.toUpperCase()==='ALL'));
+          assert.ok(item.Mounts.every(m=>(m.Type==='bind' && m.Destination==='/work' && !m.RW) ||
+            (m.Type==='tmpfs' && m.Destination==='/tmp')));
           live={instance,id,image:item.Image};
         }
       }
@@ -146,7 +152,10 @@ async function main() {
           // Only a fixed native format may opt this peer into device.v3.
           const native=msg.native;
           if(native!==undefined)assert.ok(native==='sha1'||native==='sha256');
-          editor ??= require('./candidate-repo.cjs').repo(dir,'editor',native);
+          const processed=msg.processors!==undefined;
+          if(processed)assert.match(msg.processors,/^[a-f0-9]{64}$/);
+          editor ??= require('./candidate-repo.cjs').repo(dir,'editor',native,processed);
+          assert.equal(!!editor.processed,processed);
           assert.equal(editor.native,native);
           if(native)args[0]='native-once';
           env.CLADE_DEVICE_REPO=editor.cwd;
@@ -157,6 +166,12 @@ async function main() {
           }
           env.CLADE_MODEL_IMAGE=msg.model_image;env.CLADE_TEST_IMAGE=msg.test_image;
           args[1]=guest?'/app/editor-cap.json':'fixtures/m5-5/editor-cap.json';
+          if(processed){
+            args[0]='processed-once';
+            args[1]=guest?'/app/processor-cap.json':'fixtures/m5-5/processors/cap.json';
+            env.CLADE_PROCESSORS_DIGEST=msg.processors;
+            env.CLADE_SOURCE_REQUESTS=JSON.stringify([{index:0,offset:0,limit:7}]);
+          }
         }
         const child=running=spawn(agent,args,{env:context?{...clean,CLADE_DEVICE_PORT:env.CLADE_DEVICE_PORT,CLADE_DEVICE_TOKEN:token}:env,windowsHide:true,stdio:['ignore','pipe','pipe']});
         let stdout='',stderr='';
@@ -176,20 +191,34 @@ async function main() {
         });
       }else if(msg.kind==='candidate-tree' && editor && !running) {
         assert.equal(pendingTree,instance);
-        const {repo:baseline,paths}=require('./candidate-repo.cjs');
-        assert.deepEqual(fs.readdirSync(root),[instance]);
+        const {repo:baseline,paths,rustPaths}=require('./candidate-repo.cjs');
+        const listing=fs.readdirSync(root);
         const snap=path.join(root,instance);
-        assert.deepEqual(fs.readdirSync(snap),['src']);
+        let proof;
+        if(editor.processed){
+          const log=listing.find(f=>/^test-[a-f0-9]{64}\.log$/.test(f));
+          assert.ok(log);assert.deepEqual(listing.sort(),[instance,log].sort());
+          const raw=fs.readFileSync(path.join(root,log)),data=raw.toString('utf8');
+          proof={log_ref:log.slice(5,-4),log_sha256:hash(raw)};
+          const header=JSON.parse(data.split('\n')[0]);
+          assert.equal(header.instance,instance);assert.equal(header.exit,0);
+          assert.equal(header.processor.recipe,'rust_workspace');assert.ok(data.includes('suite::test_entry'));
+          assert.deepEqual(fs.readdirSync(snap).sort(),['Cargo.lock','Cargo.toml','src']);
+        }else{
+          assert.deepEqual(listing,[instance]);assert.deepEqual(fs.readdirSync(snap),['src']);
+        }
         assert.deepEqual(fs.readdirSync(path.join(snap,'src')),['catalog']);
-        assert.deepEqual(fs.readdirSync(path.join(snap,'src/catalog')).sort(),paths.map(p=>path.basename(p)));
-        const copy=baseline(dir,'independent',editor.native);
+        const edits=editor.processed?rustPaths:paths;
+        const contents=editor.processed?['lib.rs','search.rs','suite.rs','test.rs']:paths.map(p=>path.basename(p));
+        assert.deepEqual(fs.readdirSync(path.join(snap,'src/catalog')).sort(),contents);
+        const copy=baseline(dir,'independent',editor.native,editor.processed);
         assert.equal(copy.base,editor.base);
         assert.equal(copy.initial,editor.initial);
-        for(const file of paths)fs.copyFileSync(path.join(snap,file),path.join(copy.cwd,file));
+        for(const file of edits)fs.copyFileSync(path.join(snap,file),path.join(copy.cwd,file));
         assert.equal(editor.tree(),editor.initial);
         assert.equal(docker('ps','-aq','--filter','label=clade.instance='+instance),'');
         const tree=copy.tree();
-        send({kind:'candidate-tree',base:editor.base,initial:editor.initial,tree,instance,format:editor.native});
+        send({kind:'candidate-tree',base:editor.base,initial:editor.initial,tree,instance,format:editor.native,proof});
       }else if(msg.kind==='verified' && editor && !running && pendingTree && msg.instance===pendingTree) {
         pendingTree=undefined;
         send({kind:'verified',instance});

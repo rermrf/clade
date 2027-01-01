@@ -177,7 +177,10 @@ impl Context<'_, '_> {
         let ws = self.workspace.as_str();
         let mut run = self.load(&id)?;
         self.authority(&run)?;
-        if cap.model.as_str() == clade_engine::project::candidate::EDITOR {
+        if matches!(
+            cap.model.as_str(),
+            clade_engine::project::candidate::EDITOR | clade_engine::project::processor::MODEL
+        ) {
             return refuse("invalid_capability");
         }
         if !cap.valid() || cap.repository != run.log.manifest.repository || cap.pool != run.executor
