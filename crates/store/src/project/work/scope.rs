@@ -146,7 +146,10 @@ impl Authority {
         if let Some(set) = suite
             && (self.baseline.is_none()
                 || self.model_image.as_ref() != Some(&set.model.image_digest)
-                || self.compile.as_ref() != Some(&set.compile)
+                || (self.compile.as_ref() != Some(&set.compile)
+                    && (reg.body.iterations.is_none()
+                        || self.compile.as_ref()
+                            != Some(&reg.body.projection(0).map_err(invalid)?)))
                 || self.verify.handler != set.verify.component())
         {
             return refuse("invalid_processors");
@@ -192,6 +195,24 @@ impl Authority {
             })
         }) {
             return refuse("baseline_mismatch");
+        }
+        if let Some(pair) = &reg.body.iterations {
+            let index = usize::from(
+                self.compile.as_ref() == Some(&reg.body.projection(1).map_err(invalid)?),
+            );
+            // A deferred Add can never hide an existing file. The active
+            // projection must agree with this exact baseline's preimages.
+            if pair[index]
+                .iter()
+                .chain(
+                    pair[1]
+                        .iter()
+                        .filter(|w| index == 0 && w.ops == [FileOp::Add]),
+                )
+                .any(|w| data.files.iter().any(|f| f.path == w.path) != (w.ops == [FileOp::Modify]))
+            {
+                return refuse("baseline_mismatch");
+            }
         }
         let expected = &reg.body.allowed.toolchain.lock_inputs;
         if self.baseline.as_ref() != Some(r)
@@ -380,6 +401,11 @@ impl Context<'_, '_> {
         let cap = &profile.body.selected;
         let (authority_rev, policy_rev, a) = self.work_authority(repo, None)?;
         a.check_registry(&reg)?;
+        if reg.body.iterations.is_some()
+            && cap.toolchain.processors.as_ref().map(|p| &p.compile) != a.compile.as_ref()
+        {
+            return refuse("baseline_mismatch");
+        }
         if policy_rev as u64 != reg.rev
             || a.base != p.base
             || cap
@@ -472,6 +498,9 @@ impl Context<'_, '_> {
             "mandatory":mandatory,"rules":rules,"allowed_reads":cap.read_rules,"writes":writes,"lock_inputs":cap.toolchain.lock_inputs,"toolchain":cap.toolchain,"pool":a.pool,
             "data_policy":{"class":cap.data_class,"outbound":false},"budget":cap.budgets,"context_budget":{"bytes":a.context_bytes,"tokens":a.tokens,"reads":a.reads},"tokenizer_ref":a.tokenizer,
             "after_seal":{"materialize":a.materialize,"verify":a.verify,"review":a.review,"single_candidate":true,"once_per_action":true}});
+        if let Some(package) = &reg.body.inspection_package {
+            scope["inspection_package"] = json!(package);
+        }
         if let Some(reader) = &a.reader {
             if reader.capability.repository != *repository
                 || !cap.targets.iter().any(|t| {

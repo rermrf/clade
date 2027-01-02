@@ -176,16 +176,34 @@ fn preview_path(r: &Value) -> Result<String> {
     require(sha256(key) && sha256(proof), "invalid_provenance")?;
     Ok(format!("/preview/{}/{key}/{proof}", text(&r["action"])?))
 }
+fn check_artifacts(r: &Value, mut read: impl FnMut(&str) -> Result<String>) -> Result<()> {
+    let op = &r["operation"];
+    require(
+        read(text(&op["k"])?)? == op["artifact"],
+        "artifact_mismatch",
+    )?;
+    if r["registry"]["body"].get("inspection_package").is_some()
+        && op["action"] == "promote"
+        && op["previous"] != "empty"
+    {
+        let p = &r["recovery_artifact"];
+        require(
+            p["delivery"] == op["previous"]
+                && p["key"] != op["k"]
+                && p["sha256"] != op["artifact"]
+                && read(text(&p["key"])?)? == p["sha256"],
+            "ineligible_predecessor",
+        )?;
+    }
+    Ok(())
+}
 impl Store {
     // A signed plan cannot stand in for a fresh read of the target or P.
     pub(super) fn check_release(&mut self, s: &State, r: &Value) -> Result<()> {
         self.check_closed(s)?;
         let endpoint = Endpoint::new(s)?;
         let proof = endpoint.call(Op::Check, &preview_path(r)?, None)?;
-        require(
-            endpoint.artifact_hash(text(&r["operation"]["k"])?)? == r["operation"]["artifact"],
-            "artifact_mismatch",
-        )?;
+        check_artifacts(r, |key| endpoint.artifact_hash(key))?;
         let now = self.publication_lock(|c| c.now())?;
         verify_preview(s.binding.hosted()?, r, &proof["result"], now)
     }
@@ -302,6 +320,9 @@ impl Store {
                 let r = &proposed.request;
                 let endpoint = Endpoint::connect(&proposed.route, &r["origin"])?;
                 let path = preview_path(r)?;
+                if r["registry"]["body"].get("inspection_package").is_some() {
+                    check_artifacts(r, |key| endpoint.artifact_hash(key))?;
+                }
                 let response = endpoint.call(Op::Check, &path, None)?;
                 self.publication_lock(|c| prepare(c, Some(&response["result"])))?
             }
@@ -447,5 +468,35 @@ impl Context<'_, '_> {
             request: r,
             send: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests_artifacts {
+    use super::*;
+    #[test]
+    fn promote_requires_an_independently_readable_predecessor() {
+        let mut request = json!({"registry":{"body":{"inspection_package":"p"}},
+            "operation":{"action":"promote","previous":"first","k":"b","artifact":"B"},
+            "recovery_artifact":{"delivery":"first","key":"a","sha256":"A"}});
+        let mut reads = Vec::new();
+        check_artifacts(&request, |k| {
+            reads.push(k.to_owned());
+            Ok(k.to_uppercase())
+        })
+        .unwrap();
+        assert_eq!(reads, ["b", "a"]);
+        assert!(check_artifacts(&request, |_| Ok("B".into())).is_err());
+        assert!(
+            check_artifacts(&request, |k| match k {
+                "b" => Ok("B".into()),
+                _ => refuse("artifact_unavailable"),
+            })
+            .is_err()
+        );
+        request.as_object_mut().unwrap().remove("recovery_artifact");
+        assert!(check_artifacts(&request, |k| Ok(k.to_uppercase())).is_err());
+        request["operation"]["previous"] = json!("empty");
+        check_artifacts(&request, |k| Ok(k.to_uppercase())).unwrap();
     }
 }

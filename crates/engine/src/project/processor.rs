@@ -25,6 +25,8 @@ pub enum Recipe {
     Structured,
     RustCli,
     RustCliPool,
+    /// Build only. Same pool, size-bounded ELF without debug or symbol tables.
+    RustCliArtifact,
     RustWorkspace,
     Go,
     TypeScript,
@@ -47,7 +49,7 @@ pub const ENV: &[&str] = &[
 ];
 impl Recipe {
     pub fn pooled(self) -> bool {
-        self == Self::RustCliPool
+        matches!(self, Self::RustCliPool | Self::RustCliArtifact)
     }
     pub fn environment(self) -> Vec<&'static str> {
         let mut env = ENV.to_vec();
@@ -57,6 +59,12 @@ impl Recipe {
                 "CARGO_BUILD_JOBS=2",
                 "CARGO_PROFILE_TEST_DEBUG=0",
                 "CARGO_INCREMENTAL=0",
+            ]);
+        }
+        if self == Self::RustCliArtifact {
+            env.extend([
+                "CARGO_PROFILE_DEV_DEBUG=0",
+                "CARGO_PROFILE_DEV_STRIP=symbols",
             ]);
         }
         env
@@ -88,7 +96,8 @@ impl Recipe {
         Ok(match (self, role) {
             (Structured, Model) => &["/opt/clade/editor"],
             (Structured, _) | (_, Model) => return Err("unsupported_handler"),
-            (RustCli | RustCliPool, Build) => &[
+            (RustCliArtifact, SelfTest | Verify) => return Err("unsupported_handler"),
+            (RustCli | RustCliPool | RustCliArtifact, Build) => &[
                 "cargo",
                 "build",
                 "--locked",
@@ -155,6 +164,7 @@ impl Recipe {
             Self::Structured => "structured-json",
             Self::RustCli => "rust-cli",
             Self::RustCliPool => "rust-cli-pool",
+            Self::RustCliArtifact => "rust-cli-artifact",
             Self::RustWorkspace => "rust-workspace",
             Self::Go => "go",
             Self::TypeScript => "typescript",
@@ -162,7 +172,7 @@ impl Recipe {
     }
     fn locks(self) -> &'static [&'static str] {
         match self {
-            Self::RustCli | Self::RustCliPool | Self::RustWorkspace => {
+            Self::RustCli | Self::RustCliPool | Self::RustCliArtifact | Self::RustWorkspace => {
                 &["Cargo.toml", "Cargo.lock"]
             }
             Self::Go => &["go.mod", "go.sum"],
@@ -310,7 +320,11 @@ impl Suite {
         self.limits.validate()?;
         if self.schema != 2
             || self.verify.recipe != self.test.recipe
-            || self.build.recipe != self.test.recipe
+            || (self.build.recipe != self.test.recipe
+                && !(self.build.recipe == Recipe::RustCliArtifact
+                    && self.test.recipe == Recipe::RustCliPool
+                    && self.build.image_digest == self.test.image_digest
+                    && self.verify.image_digest == self.test.image_digest))
             || [&self.test, &self.verify, &self.build]
                 .iter()
                 .any(|p| p.image_digest == self.model.image_digest)
@@ -670,6 +684,27 @@ mod tests {
         }
     }
     #[test]
+    fn stripped_artifact_is_an_explicit_build_only_binding() {
+        let old = ProcessorRef::bind(Role::Build, Recipe::RustCliPool, hash(b"img")).unwrap();
+        let new = ProcessorRef::bind(Role::Build, Recipe::RustCliArtifact, hash(b"img")).unwrap();
+        new.check(Role::Build).unwrap();
+        assert_ne!(old.implementation_sha256, new.implementation_sha256);
+        assert!(
+            new.recipe
+                .environment()
+                .contains(&"CARGO_PROFILE_DEV_STRIP=symbols")
+        );
+        assert!(
+            !old.recipe
+                .environment()
+                .contains(&"CARGO_PROFILE_DEV_STRIP=symbols")
+        );
+        assert_eq!(old.recipe.argv(Role::Build), new.recipe.argv(Role::Build));
+        for role in [Role::Model, Role::SelfTest, Role::Verify] {
+            assert!(ProcessorRef::bind(role, new.recipe, hash(b"img")).is_err());
+        }
+    }
+    #[test]
     fn fixed_offline_meter_reserves_response_space() {
         let mut b = Budget {
             window: 32768,
@@ -783,7 +818,10 @@ pub fn classify(
         }
         if let Ok(e) = serde_json::from_str::<Value>(line) {
             match recipe {
-                Recipe::RustCli | Recipe::RustCliPool | Recipe::RustWorkspace => {
+                Recipe::RustCli
+                | Recipe::RustCliPool
+                | Recipe::RustCliArtifact
+                | Recipe::RustWorkspace => {
                     compiler |=
                         e["reason"] == "compiler-message" && e["message"]["level"] == "error";
                     rust_built = e["reason"] == "build-finished" && e["success"] == true;
@@ -802,7 +840,9 @@ pub fn classify(
             compiler = contains("error TS");
             ok = true;
         }
-        Recipe::RustCli | Recipe::RustCliPool | Recipe::RustWorkspace if role == Role::Build => {
+        Recipe::RustCli | Recipe::RustCliPool | Recipe::RustCliArtifact | Recipe::RustWorkspace
+            if role == Role::Build =>
+        {
             ok = rust_built
         }
         Recipe::Go if role == Role::Build => ok = true,

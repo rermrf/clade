@@ -28,6 +28,57 @@ pub(super) fn build(s: &State, merge: &Value) -> Result<Build> {
         ],
     })
 }
+// A pair policy signs both exact write sets, in order, before either
+// delivery. Preserve each actual path list on its request and appendix.
+fn path_policy(r: &Value) -> Result<String> {
+    if r["registry"]["body"].get("iterations").is_none() {
+        return fingerprint("paths", &r["paths"]);
+    }
+    let registry: Record<Registry> = decode(r["registry"].clone())?;
+    let profile: Record<ProjectProfile> = decode(r["profile"].clone())?;
+    registry.validate_profile(&profile.body).map_err(invalid)?;
+    let subject: Subject = decode(r["subject"].clone())?;
+    let policy = registry.reference().map_err(invalid)?;
+    let actual = profile
+        .body
+        .selected
+        .write_rules
+        .iter()
+        .map(|w| &w.path)
+        .collect::<Vec<_>>();
+    require(
+        subject.profile == profile.reference().map_err(invalid)?
+            && subject.policy_digest == policy.digest
+            && r["paths"] == json!(actual),
+        "path_binding_mismatch",
+    )?;
+    fingerprint(
+        "iteration_paths",
+        &(policy, subject.binding.design, subject.binding.generation),
+    )
+}
+
+fn iteration_pair(
+    rules: &[Vec<clade_engine::project::WriteRule>; 2],
+    prior: &Value,
+    next: &Value,
+) -> Result<clade_engine::fixed::Binding> {
+    let first: clade_engine::fixed::Binding = decode(prior["subject"]["binding"].clone())?;
+    let second: clade_engine::fixed::Binding = decode(next["subject"]["binding"].clone())?;
+    require(
+        first.design == second.design
+            && first.generation == second.generation
+            && first.plan.id != second.plan.id
+            && prior["artifact"] != next["artifact"]
+            && prior["order"] != next["order"]
+            && [prior, next].into_iter().zip(rules).all(|(note, set)| {
+                note["paths"] == json!(set.iter().map(|w| &w.path).collect::<Vec<_>>())
+            }),
+        "ineligible_predecessor",
+    )?;
+    Ok(first)
+}
+
 fn install(
     r: &mut Value,
     action: Action,
@@ -96,7 +147,7 @@ fn install(
         design: fingerprint("design", &r["subject"]["binding"]["design"])?,
         epoch: decode(r["subject"]["access_epoch"].clone())?,
         policy: b.protection.clone(),
-        paths: fingerprint("paths", &r["paths"])?,
+        paths: path_policy(r)?,
     };
     operation
         .authorize_attempt(&preview, &changes, old, &origin, r["retry_of"].as_str())
@@ -327,6 +378,40 @@ impl Context<'_, '_> {
         }
         Ok((a, d, history, watermark - 1))
     }
+    pub(in crate::project::work) fn iteration_base(&mut self, dev: &Value) -> Result<()> {
+        if dev["scope"].get("inspection_package").is_none() {
+            return Ok(());
+        }
+        let reg = self.registry(&decode(dev["repo_id"].clone())?)?;
+        let Some(pair) = &reg.body.iterations else {
+            return Ok(());
+        };
+        if dev["scope"]["writes"] != json!(pair[1]) {
+            return Ok(());
+        }
+        let b = self.publication_binding(&reg.repo_id)?;
+        let current = self.pointer(b.repository_id, "release")?;
+        require(
+            current["accepted"] == true
+                && current["action"] == "promote"
+                && current["previous"] == "empty",
+            "ineligible_predecessor",
+        )?;
+        let (prior, d, _, _) = self.source_note(text(&current["delivery_id"])?)?;
+        require(
+            prior["commit"] == dev["base"]
+                && prior["registry"] == dev["policy_ref"]["digest"]
+                && prior["binding"] == sum("publication_binding", &b)?
+                && prior["artifact"] == current["artifact"]
+                && d == current["source_appendix_ref"]
+                && prior["paths"] == json!(pair[0].iter().map(|w| &w.path).collect::<Vec<_>>())
+                && prior["subject"]["binding"]["design"] == dev["binding"]["design"]
+                && prior["subject"]["binding"]["generation"] == dev["binding"]["generation"]
+                && prior["subject"]["binding"]["plan"]["id"] != dev["binding"]["plan"]["id"],
+            "ineligible_predecessor",
+        )
+    }
+
     pub(in crate::project::work) fn shipment_bundle(
         &mut self,
         order: &RunId,
@@ -342,17 +427,68 @@ impl Context<'_, '_> {
         let stage = self.pointer(b.repository_id, "preview")?;
         let (a, appendix, _, _) = self.source_note(reference)?;
         let rollback = purpose == Purpose::Rollback;
-        let (source, note, action) = if rollback {
-            require(
-                current["delivery_id"] == reference && current["action"] == "promote",
-                "deployment_drift",
-            )?;
-            let p = text(&current["previous"])?;
+        let second = s
+            .reg
+            .body
+            .iterations
+            .as_ref()
+            .is_some_and(|it| it[1] == s.profile.body.selected.write_rules);
+        if s.reg.body.iterations.is_some() && !second {
+            require(!rollback && current == json!({}), "ineligible_predecessor")?;
+        }
+        // Admission, vote and dispatch rebuild this bundle. A cannot be
+        // promoted until P is still installed and independently recoverable.
+        let predecessor = if rollback || second {
+            let p = if rollback {
+                require(
+                    current["delivery_id"] == reference && current["action"] == "promote",
+                    "deployment_drift",
+                )?;
+                text(&current["previous"])?
+            } else {
+                require(
+                    current["accepted"] == true
+                        && current["action"] == "promote"
+                        && current["previous"] == "empty",
+                    "ineligible_predecessor",
+                )?;
+                text(&current["delivery_id"])?
+            };
             let (prior, d, events, watermark) = self.source_note(p)?;
             let parent: Source = decode(prior["provenance"].clone())?;
             let child: Source = decode(a["provenance"].clone())?;
             require(prior["binding"]==a["binding"]&&prior["authority_rev"].as_u64().and_then(|old|old.checked_add(watermark))==a["authority_rev"].as_u64()&&a["base"]==prior["commit"]&&prior["registry"]==a["registry"]
                 && self.tx.query_opt("SELECT FROM clade.shipments i JOIN clade.shipment_results r USING(workspace,intent) WHERE i.workspace=$1 AND i.reference=$2 AND i.action='promote' AND r.state='confirmed' AND i.request#>>'{operation,source_appendix_ref}'=$3",&[&self.workspace.as_str(),&p,&d])?.is_some(),"ineligible_predecessor")?;
+            if let Some(pair) = &s.reg.body.iterations {
+                let binding = iteration_pair(pair, &prior, &a)?;
+                require(
+                    rollback
+                        || (current["source_appendix_ref"] == d
+                            && current["artifact"] == prior["artifact"]),
+                    "ineligible_predecessor",
+                )?;
+                let registry = s.reg.reference().map_err(invalid)?;
+                let policy = fingerprint(
+                    "iteration_paths",
+                    &(&registry, &binding.design, binding.generation),
+                )?;
+                require(
+                    prior["registry"] == registry.digest
+                        && parent.paths == policy
+                        && child.paths == policy,
+                    "ineligible_predecessor",
+                )?;
+                for w in &s.reg.body.allowed.write_rules {
+                    let rules = self.rules(&s.reg.body.allowed.repository, &w.path)?;
+                    require(
+                        rules.len() == 1
+                            && !rules[0].suspended
+                            && rules[0].document == binding.design
+                            && rules[0].generation == sql_number(binding.generation.get())?,
+                        "path_binding_mismatch",
+                    )?;
+                }
+            }
             if b.live.is_some() {
                 // A normal baseline advance stops execution of the predecessor.
                 // Check its retained authority and facts without reactivating it.
@@ -376,6 +512,21 @@ impl Context<'_, '_> {
             parent
                 .rollback(&child, p, &events, watermark)
                 .map_err(invalid)?;
+            Some((prior, d))
+        } else {
+            None
+        };
+        let recovery = if second && !rollback {
+            let (prior, _) = predecessor.as_ref().ok_or(Error::CorruptData)?;
+            require(current["k"] == prior["build"], "ineligible_predecessor")?;
+            Some(
+                json!({"delivery":current["delivery_id"],"key":current["k"],"sha256":current["artifact"]}),
+            )
+        } else {
+            None
+        };
+        let (source, note, action) = if rollback {
+            let (prior, d) = predecessor.ok_or(Error::CorruptData)?;
             (prior, d, Action::Rollback)
         } else {
             require(
@@ -414,6 +565,9 @@ impl Context<'_, '_> {
             )
         )?);
         r["source"] = source["reference"].clone();
+        if let Some(proof) = recovery {
+            r["recovery_artifact"] = proof;
+        }
         r["attempt"] = json!(1);
         r["stage"] = source["stage"].clone();
         r["main"] = self.result_for(reference, "merge")?["commit"].clone();
@@ -532,6 +686,7 @@ impl Context<'_, '_> {
             "not_approved",
         )?;
         let s = self.load_for_delivery(&cmd.order, &cmd.reference, true, true)?;
+        inspection::display(&card)?;
         let mut request = card.bundle["shipment"].clone();
         if let Some(proof) = preview {
             verify_preview(s.binding.hosted()?, &request, proof, self.now()?)?;
@@ -554,5 +709,36 @@ impl Context<'_, '_> {
         require(self.tx.execute("INSERT INTO clade.work_grants(workspace,digest,effect,seq,target_key) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
             &[&self.workspace.as_str(),&card.hash,&action.name(),&seq,&key])?==1,"approval_used")?;
         self.mark_shipment(cmd, &s, request, &card.hash, None)
+    }
+}
+
+#[cfg(test)]
+mod iteration_tests {
+    use super::*;
+    #[test]
+    fn predecessor_requires_exact_ordered_pair_and_same_design() {
+        let pair = decode(
+            json!([[{"path":"a","ops":["add"]},{"path":"b","ops":["modify"]}],
+            [{"path":"a","ops":["modify"]},{"path":"c","ops":["add"]}]]),
+        )
+        .unwrap();
+        let note = |n: &str, paths: Value| json!({"subject":{"binding":{"design":{"id":"design","revision":1},"generation":1,"plan":{"id":n,"revision":1}}},"artifact":n,"order":n,"paths":paths});
+        let first = note("first", json!(["a", "b"]));
+        let second = note("second", json!(["a", "c"]));
+        iteration_pair(&pair, &first, &second).unwrap();
+        assert!(iteration_pair(&pair, &second, &first).is_err());
+        for (path, v) in [
+            ("/subject/binding/generation", json!(2)),
+            ("/subject/binding/plan/id", json!("first")),
+            ("/subject/binding/design/revision", json!(2)),
+            ("/paths", json!(["a"])),
+            ("/paths", json!(["a", "c", "d"])),
+            ("/order", json!("first")),
+            ("/artifact", json!("first")),
+        ] {
+            let mut wrong = second.clone();
+            *wrong.pointer_mut(path).unwrap() = v;
+            assert!(iteration_pair(&pair, &first, &wrong).is_err(), "{path}");
+        }
     }
 }

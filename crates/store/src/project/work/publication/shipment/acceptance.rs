@@ -120,6 +120,25 @@ fn evidence(b: &Binding, r: &Value, body: &Value, now: u64) -> Result<bool> {
             && statement.results.iter().all(|x| x.exit.is_some()),
         "invalid_evidence",
     )?;
+    // A missing independent report cannot turn an installation into an
+    // accepted one. Only signed, exact results are eligible for the appendix.
+    let protected = reg.body.inspection_package.is_some() && stage != Stage::Build;
+    let installed = protected && !renewal;
+    let inspected = !protected
+        || (b.live.is_some()
+            && inspection::check(
+                &reg,
+                r,
+                &v["inspection"],
+                if renewal { "pr" } else { text(&r["action"])? },
+            )
+            .is_ok());
+    let safe = !installed
+        || (body["smoke"] == json!({"exit":0,"log":"ok","sha256":hash(b"ok")})
+            && statement.results.iter().all(|x| {
+                sha256(x.log_ref.as_str())
+                    && matches!(x.actual, clade_engine::project::Observation::Exit(0))
+            }));
     // Reconcile a late fact at its signed execution time. New authorisations
     // separately check current authority, validity and the live pointer.
     Verification {
@@ -140,6 +159,7 @@ fn evidence(b: &Binding, r: &Value, body: &Value, now: u64) -> Result<bool> {
             processor_log: None,
         },
     )
+    .map(|passed| passed && inspected && safe)
     .map_err(invalid)
 }
 fn verify(b: &Binding, r: &Value, reply: &Value, sent: u64, now: u64) -> Result<bool> {
@@ -336,6 +356,18 @@ impl Context<'_, '_> {
                 }
             }
         };
+        let state = if state == "confirmed"
+            && r["registry"]["body"].get("inspection_package").is_some()
+            && matches!(r["action"].as_str(), Some("stage" | "promote" | "rollback"))
+        {
+            let inspected = &body["verification"]["body"]["inspection"];
+            let reused=self.tx.query_opt("SELECT FROM clade.shipment_results WHERE workspace=$1 AND
+                 (proof#>>'{body,verification,body,inspection,observations}'=$2 OR proof#>>'{body,verification,body,inspection,redaction}'=$3) LIMIT 1",
+                 &[&ws,&text(&inspected["observations"])?,&text(&inspected["redaction"])?])?.is_some();
+            if reused { "failed" } else { state }
+        } else {
+            state
+        };
         self.tx.execute(
             "INSERT INTO clade.shipment_results(workspace,intent,proof,state) VALUES($1,$2,$3,$4)",
             &[&ws, &id, &reply, &state],
@@ -377,6 +409,9 @@ impl Context<'_, '_> {
                 let rule=r["spec"]["body"]["criteria"].as_array().ok_or(Error::CorruptData)?.iter().find(|c|c["id"]==res["criterion_id"]).ok_or(Error::CorruptData)?;
                 Ok(json!({"id":rule["id"],"declared_ref":fingerprint("criterion",rule)?,"observed_refs":[res["log_sha256"],fingerprint("observed",res)?],"derived":res["verdict"],"matcher_ref":rule["matcher_ref"]}))
             }).collect::<Result<Vec<_>>>()?);
+            if r["registry"]["body"].get("inspection_package").is_some() {
+                note["inspection"] = body["verification"]["body"]["inspection"].clone();
+            }
             let digest = fingerprint("as_built", &note)?;
             let paths: Vec<String> = decode(r["paths"].clone())?;
             self.tx.execute(

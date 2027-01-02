@@ -112,6 +112,7 @@ impl Context<'_, '_> {
         let serial = self.next_serial(&p.order, Purpose::Develop, previous)?;
         let now = self.now()?;
         let bundle = self.development(&p, serial, now, flow)?;
+        self.iteration_base(&bundle)?;
         // This check applies to new development, never to a later
         // forensics-only signature over an already sealed candidate.
         if bundle["scope"]["model_permit"]["expires_ms"]

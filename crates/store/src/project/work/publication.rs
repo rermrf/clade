@@ -1,6 +1,7 @@
 //! One durable marker per effect. The worker may be restarted between the
 //! marker and the response; only reconciliation can fill an existing marker.
 mod cards;
+pub(super) mod inspection;
 mod permits;
 pub(super) mod route;
 mod shipment;
@@ -283,6 +284,10 @@ impl State {
             _ => return refuse("invalid_operation"),
         }
         if matches!(op, Op::Verify | Op::Ci) {
+            if let Some(package) = &self.reg.body.inspection_package {
+                req["inspection_package"] = json!(package);
+                req["paths"] = self.commit()?["paths"].clone();
+            }
             if let Some(suite) = &self.profile.body.selected.toolchain.processors {
                 use clade_engine::project::{
                     candidate::Upload,
@@ -818,10 +823,25 @@ impl Store {
         } else {
             remote.preflight(op)?;
         }
+        // Read-only gate before consuming the one-shot verification intent.
+        // A signed receipt must later cover this exact independent report.
+        let inspected = if op == Op::Verify && s.reg.body.inspection_package.is_some() {
+            let ready = remote.call(op, &format!("/ready/{}", s.reference), None)?;
+            let mut subject = s.commit()?.clone();
+            subject["reference"] = json!(s.reference);
+            inspection::check(&s.reg, &subject, &ready["inspection"], "candidate")?;
+            Some(ready["inspection"].clone())
+        } else {
+            None
+        };
         let request=self.publication_lock(|c|{
             let current=c.same_state(cmd,&s,op)?;
             require(c.sent(&s.reference,op)?.is_none(),"possibly_sent")?;
             let mut request=current.request(op,c.now()?)?;
+            if let Some(value)=inspected {
+                inspection::check(&current.reg,&request,&value,"candidate")?;
+                request["inspection"]=value;
+            }
             if let Some(g)=request.get("verification_grant"){
                 require(decode::<u64>(g["deadline_ms"].clone())?>c.now()?.saturating_add(6000),"insufficient_time")?;
             }
@@ -1036,7 +1056,11 @@ impl Context<'_, '_> {
             profile,
             spec,
         };
-        let expected = state.request(op, decode(request["started_ms"].clone())?)?;
+        let mut expected = state.request(op, decode(request["started_ms"].clone())?)?;
+        if op == Op::Verify && state.reg.body.inspection_package.is_some() {
+            inspection::check(&state.reg, &expected, &request["inspection"], "candidate")?;
+            expected["inspection"] = request["inspection"].clone();
+        }
         let actual = request;
         require(
             actual == &expected

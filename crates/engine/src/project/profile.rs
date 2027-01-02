@@ -114,6 +114,12 @@ pub struct ProjectProfile {
 #[serde(deny_unknown_fields)]
 pub struct Registry {
     pub enabled: bool,
+    /// Optional ordered, exact write sets under one administrator policy.
+    /// The first compiler projection excludes only future Add slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iterations: Option<[Vec<WriteRule>; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection_package: Option<String>,
     pub allowed: Capabilities,
     pub checks: Vec<RegisteredCheck>,
     pub issuer: EventId,
@@ -215,6 +221,99 @@ impl Capabilities {
     }
 }
 
+impl Registry {
+    fn validate_iterations(&self) -> Validation {
+        if self.inspection_package.is_some() != self.iterations.is_some()
+            || self.inspection_package.as_ref().is_some_and(|d| !sha256(d))
+        {
+            return Err("invalid_registry");
+        }
+        let Some(pair) = &self.iterations else {
+            return Ok(());
+        };
+        let allowed = &self.allowed;
+        let suite = allowed
+            .toolchain
+            .processors
+            .as_ref()
+            .ok_or("invalid_registry")?;
+        let mut union = std::collections::BTreeMap::new();
+        for rules in pair {
+            if !ordered(rules, 32, |w| &w.path)
+                || !rules.iter().any(|w| w.ops == [FileOp::Add])
+                || !rules.iter().any(|w| w.ops == [FileOp::Modify])
+            {
+                return Err("invalid_registry");
+            }
+            for w in rules {
+                if w.ops.len() != 1
+                    || !suite.compile.contains(&w.path)
+                    || (w.ops == [FileOp::Add] && union.contains_key(&w.path))
+                {
+                    return Err("invalid_registry");
+                }
+                union
+                    .entry(w.path.clone())
+                    .or_insert_with(std::collections::BTreeSet::new)
+                    .insert(w.ops[0]);
+            }
+        }
+        if !union
+            .into_iter()
+            .map(|(path, ops)| WriteRule {
+                path,
+                ops: ops.into_iter().collect(),
+            })
+            .eq(allowed.write_rules.iter().cloned())
+        {
+            return Err("invalid_registry");
+        }
+        Ok(())
+    }
+
+    pub fn projection(&self, index: usize) -> Validation<Vec<String>> {
+        let mut paths = self
+            .allowed
+            .toolchain
+            .processors
+            .as_ref()
+            .ok_or("invalid_processors")?
+            .compile
+            .clone();
+        if let Some(pair) = &self.iterations {
+            match index {
+                0 => paths.retain(|path| {
+                    !pair[1]
+                        .iter()
+                        .any(|w| w.path == *path && w.ops == [FileOp::Add])
+                }),
+                1 => (),
+                _ => return Err("invalid_processors"),
+            }
+        }
+        Ok(paths)
+    }
+
+    fn processor_match(&self, p: &Capabilities) -> Validation<bool> {
+        let mut expected = self.allowed.toolchain.processors.clone();
+        if let Some(pair) = &self.iterations {
+            let i = pair
+                .iter()
+                .position(|w| w == &p.write_rules)
+                .ok_or("path_denied")?;
+            let suite = expected.as_mut().ok_or("invalid_processors")?;
+            suite.compile = self.projection(i)?;
+            if pair[1]
+                .iter()
+                .any(|w| w.ops == [FileOp::Add] && i == 0 && covers(&p.read_rules, &w.path))
+            {
+                return Err("path_denied");
+            }
+        }
+        Ok(p.toolchain.processors == expected)
+    }
+}
+
 impl Record<Registry> {
     pub fn validate_registry(&self) -> Validation {
         if self.kind != Kind::Registry
@@ -229,6 +328,7 @@ impl Record<Registry> {
         }
         let allowed = &self.body.allowed;
         allowed.validate()?;
+        self.body.validate_iterations()?;
         let checks = &self.body.checks;
         if !ordered(checks, 128, |c| &c.rule.check.id)
             || checks.iter().any(|c| !c.valid(allowed))
@@ -255,7 +355,7 @@ impl Record<Registry> {
             || p.target_branch != a.target_branch
             || p.data_class != a.data_class
             || p.toolchain.image_digest != a.toolchain.image_digest
-            || p.toolchain.processors != a.toolchain.processors
+            || !self.body.processor_match(p)?
             || p.toolchain.lock_inputs != a.toolchain.lock_inputs
             || !p
                 .toolchain

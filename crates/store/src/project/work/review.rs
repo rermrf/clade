@@ -479,7 +479,11 @@ impl Context<'_, '_> {
         if c.timed_out != matches!(v.decision, Action::Escalate {}) {
             return refuse("round_deadline");
         }
+        if v.action == Purpose::Develop && matches!(v.decision, Action::Approve {}) {
+            self.iteration_base(b)?;
+        }
         if v.action != Purpose::Develop && matches!(v.decision, Action::Approve {}) {
+            publication::inspection::display(&c)?;
             self.unused_trial(b)?;
         }
         let actor = self.actor(b, v.action, account, role)?;

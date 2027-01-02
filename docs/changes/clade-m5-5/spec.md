@@ -1,6 +1,6 @@
 # 技术规格 · M5.5 通用化与真实研发闭环
 
-版本 `spec/3` · 2027-01-01 · 沿用 `spec/1`（`7cf57a2`、v5）和 `spec/2`（`62ca0ce`、v11、[兼容性审计](../clade-m5-5-compatibility/research.md)）。[§12](#autonomy)依据 [Codex 专项审计](../clade-codex-autonomy/research.md)增补后续契约。依据另见[原调研](research.md)、[原证据 E1–E24、C01–C12](evidence.md)、[RFC 001](../../Clade-Rust-RFC.md)、[总计划](../clade/plan.md)。.1–.6、G1、G2、G3、G4、G5 已完成（G5 限隔离契约），.7 已完成工程与隔离验收，M6 暂缓。状态见[唯一实施计划](plan.md)。本规格不授权改代码、推理、外发或部署。
+版本 `spec/3` · 2027-01-01 · 沿用 `spec/1`（`7cf57a2`、v5）和 `spec/2`（`62ca0ce`、v11、[兼容性审计](../clade-m5-5-compatibility/research.md)）。[§12](#autonomy)依据 [Codex 专项审计](../clade-codex-autonomy/research.md)增补后续契约。依据另见[原调研](research.md)、[原证据 E1–E24、C01–C12](evidence.md)、[RFC 001](../../Clade-Rust-RFC.md)、[总计划](../clade/plan.md)。.1–.6、G1、G2、G3、G4、G5 已完成（G5 限隔离契约），.7 已完成工程与隔离验收，.8 已进入本地准备，真实 A6 挂起，M6 暂缓。状态见[唯一实施计划](plan.md)。本规格不授权改代码、推理、外发或部署。
 
 **交付判据**：拿一项从未有目标提交或 PR 的需求，让真实 Agent 编写多文件改动。独立人员应能从实际安装的制品反查到需求、设计、决定、输入章节、候选字节、确切提交、评审、测试、批准与回退记录。仅有绿色测试、模拟合并或一个真实 PR 都不够。M5.5 是 M6 的必要前置；仅完成 L2 也不自动启动 M6。
 
@@ -257,6 +257,10 @@ before/after = {blob_oid,bytes,sha256,content:ObjectRef}
 ### 首个真实任务的输入
 
 固定已独立受控验收的 .1–.7（含 G1–G5 和 G5.5 离线适配）工具版本、真实 Clade 源仓副本、基线 B 与外部只读验收包。**.1–.7 可以定义 doctor 的规格和黑盒检查，不能预写实现、预填补丁、预置成功提交或提前让别的样例冒充真实自举。** 平台本身由当前人工受控过程搭建，不依赖尚未实现的 doctor。B 上先证明命令不存在（当前基线是 `usage` / 2，E3）、独立正例失败、旧测试通过；检查 B 及批准输入没有预制目标实现。首轮设备从 B 启动，至少修改已有 `src/main.rs`、新增 `src/doctor.rs` 并编写测试和说明；首轮仅授上述两项、`tests/cli.rs`、`README.md` 及 `crates/store/src/lib.rs`（仅抽取共享配置解析、只读连接与元数据投影，不改写路径或授权规则）。根包 `postgres` 只在 dev-dependencies，生产查询留在已有 store 内，不预制 helper。原设计提前列出两轮允许的精确文件并覆盖 `tests/doctor_hints.rs`，每轮只授当轮所需子集，扩大设计范围必须先修订。不能以人为代写、预制 diff、脚本写目标或直接调 `Submit` 代替模型。
+
+**双轮受控输入**　[冻结包](../../../fixtures/m5-5/bootstrap/README.md)使用同一 Registry。自选字段 `iterations` 与 `inspection_package` 同时存在时，按序声明两个精确操作集与外部检查包的 SHA-256。两集合的操作并集等于登记上界。每轮单独选 Profile、AcceptanceSpec、计划与工作单。首轮 C 仅扣除次轮新增槽，后者禁止出现在首轮 R。pin 和提案按实际前像校验，次轮提案、审批需绑定已接受 P 的真实 M。次轮提升和回退重查设计、代次、所有路径规则、前驱资格及实物。旧登记均省略这两个字段，沿用原 C 与同路径规则。存储保持 v14。新记录须新版读写，回退先冻结新增动作、核清未决并保留证明与对象。
+
+**独立观察**　按登记包核验候选、PR 和各次安装，观察字段与外部摘要归入原验证者的签署内容。发布或回退前另验绑定卡摘要、页面与附录读回的独立签名。原安装事实与验收分别入账。缺观察、旧包、异稿、跨轮或复用安装报告均不授予资格。详细字段见[操作说明](../../../fixtures/m5-5/bootstrap/README.md)。自测与验证保留原 Rust CLI 池，新增仅构建用的 `rust_cli_artifact` 允许同镜像固定去调试信息和符号，独立计算处理器摘要和 K，1 B–64 MiB 交付边界不变。
 
 **可观察接口**（新增，今天不可用）：`clade doctor` 只检查本地配置；`clade doctor --online` 才可读取显式配置的本机专用库。放在默认参数路由，不经要求完整连接的通用 `Store::connect` 前置；抽取共享只读配置解析，不开第二套事实。stdout 恰一行 `{"schema":"clade.doctor.v1","status":"ok","checks":[{"id":"config","status":"pass","code":"ok"},{"id":"database","status":"not_checked","code":"offline"}]}` 为静态健康例。键名固定，检查按 `config,database` 排序，失败用 `status=failed` 和稳定错误码；不返回环境值、路径、账号或连接串。无参数启动和旧命令不变。
 

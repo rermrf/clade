@@ -1,0 +1,43 @@
+{
+  "schema": "clade.bootstrap.v1",
+  "base": "2c5698093e6e6845ccc0ac6c80c51aa6c2aa961d",
+  "tree": "23c3d238e6316b7adcc53ecf3d5bc39f2e035221",
+  "rust": "sha256:786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a",
+  "postgres": "sha256:41bd62b1c39c6fc5d2d7d29f684f5a0039f7ffecd215e31a92a807494c201b09",
+  "timeout_ms": 10000,
+  "requirement": "新增 clade doctor。静态查配置，仅 --online 可读本机专用库。结果可机读，脱敏且无写入。",
+  "design": "# 两轮共用设计\n保留原入口和旧行为。store 仅准共享配置解析、只读连接与元数据投影，禁改写路径及授权。沿用正式 CLADE_PROFILE、工作区、PG 配置。共用截止，只连配置的本机端口，显式只读事务，核只读角色与工作区所有者。\n首版合并及安装验收后，第二轮只为已有失败项加 hint_code。",
+  "guide": "# 独立观察 D1–D5\n恰一行 JSON，schema=clade.doctor.v1。正常退出 0，status=ok，checks 顺序 config,database，各项只有 id,status,code。通过 pass/ok，未查 not_checked/offline；显式在线成功两项均通过。业务错误退出 1，顶层与相应项 status=failed，其余项如常。缺工作区、端口非法依次 missing_workspace、invalid_port，不连接。不可达、版本不符、无权依次 database_unavailable、storage_mismatch、unauthorized。以上 stderr 空。未知或重复参数退出 2，仅 stderr 一行含 schema 和 error=usage。总截止十秒。不写库或文件，不外联，任何输出不含敏感值。保留原 CLI 行为和 CSV 断言。",
+  "iterations": [
+    {
+      "plan": "DoctorFirst",
+      "body": "交付静态及在线诊断，覆盖失败、安全边界与旧行为。新增模块、修改入口、补测试及使用说明；独立核验 D1–D5。",
+      "write": [
+        "README.md",
+        "crates/store/src/lib.rs",
+        "src/doctor.rs",
+        "src/main.rs",
+        "tests/cli.rs"
+      ],
+      "add": "src/doctor.rs",
+      "readExtra": [
+        "Cargo.toml",
+        "src/online.rs"
+      ]
+    },
+    {
+      "plan": "DoctorHints",
+      "body": "基于首轮实际合并提交，给五种业务错误的失败项加入 hint_code，依次为 set_workspace、check_port、check_service、check_version、check_access。增加独立测试文件，更新说明。重复 D1–D5 并验证回退后恢复首版。",
+      "write": [
+        "README.md",
+        "src/doctor.rs",
+        "tests/doctor_hints.rs"
+      ],
+      "add": "tests/doctor_hints.rs",
+      "readExtra": [
+        "src/main.rs",
+        "tests/cli.rs"
+      ]
+    }
+  ]
+}

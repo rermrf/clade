@@ -1,6 +1,6 @@
 # All suites run in a disposable Compose project, never in the dev database.
 [CmdletBinding()]
-param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
+param([switch]$Bootstrap, [switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$GoImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$RustImage,
     [ValidateSet('lost','stop','refused','slow','limited','tool')][string]$CodexFault, [switch]$CodexOffline, [switch]$CodexExperiment, [switch]$CodexHandoff, [switch]$AgentLoop, [switch]$AgentHandoff, [switch]$AgentStops, [switch]$LiveAdmission, [switch]$CladeCheckout, [switch]$Offline,
@@ -11,6 +11,7 @@ param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$ProcessorRustImage,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')][string]$Peer)
 if (@($M1,$M2,$M3,$M4,$M5 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
+if ($Bootstrap -and (!$Offline -or !$M3 -or $PSBoundParameters.Count -ne 3)) {throw 'Bootstrap requires only -M3 -Offline'}
 if ($CodexExperiment -and (!$CodexOffline -or $CodexFault)) {throw 'Experiment mock requires standalone CodexOffline'}
 if ($CodexFault -and !$CodexOffline) {throw 'CodexFault requires CodexOffline'}
 if ($CodexHandoff -and (!$Offline -or !$AgentHandoff -or $CodexOffline -or $ServiceContracts -or ($PeerDocker -and $ProcessorEditorImage -cne 'sha256:ea3a10ef176087c7d1edb1527d2ef5e0096f5e6b0716aba30648d7b4aacbef44'))) {throw 'CodexHandoff requires an isolated AgentHandoff with pinned executor'}
@@ -275,6 +276,11 @@ try {
     if ($M2 -or $ContextIndex) {
         $env:CLADE_LANCE_CONTAINER = docker @compose ps -q lance
         if ($LASTEXITCODE -or $env:CLADE_LANCE_CONTAINER -notmatch '^[a-f0-9]{64}$') { throw 'Missing Lance container' }
+    }
+    if ($Bootstrap) {
+        cargo test --offline --locked --target-dir target/m1-integration -p clade --test bootstrap -- --ignored --nocapture --test-threads=1
+        if ($LASTEXITCODE) { throw 'Bootstrap registration failed' }
+        return
     }
     if ($M3) {
         $testImage=docker --host $endpoint image inspect node:22-bookworm-slim --format '{{.Id}}'

@@ -241,7 +241,18 @@ pub(in crate::project::work::context) fn time_floor(
 ) -> Result<u64> {
     let step: u64 = decode(scope["context_budget"]["processor"]["step_ms"].clone())?;
     // Leave a clean verification step and ten seconds for release and cleanup.
-    Ok(step * (calls + tests + 1) as u64 + 10_000)
+    let recipe: clade_engine::project::processor::Recipe =
+        decode(scope["editor"]["toolchain"]["processors"]["test"]["recipe"].clone())?;
+    let check = u64::from(recipe.timeout(&decode(scope["context_budget"]["processor"].clone())?));
+    // Protected pair: two compiler windows (H and the frozen tester),
+    // 12 x 10s product cases, legacy CLI 30s, setup and transfer 120s.
+    // No change to the model, device or compiler limits.
+    let inspection = if scope.get("inspection_package").is_some() {
+        450_000
+    } else {
+        0
+    };
+    Ok(step * calls as u64 + check * (tests + 1) as u64 + 10_000 + inspection)
 }
 pub(super) fn capacity(scope: &Value, parts: &[Part], reserve: &mut Usage) -> Result<()> {
     let limits = &scope["context_budget"];
@@ -749,6 +760,19 @@ pub(in crate::project::work::context) fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cold_budget_keeps_separate_model_and_compiler_deadlines() {
+        use clade_engine::project::processor::Recipe;
+        let mut scope = json!({"context_budget":{"processor":{"window":65536,"output":24576,"total_output":196608,
+            "actions":64,"tests":3,"fee_micros":0,"step_ms":20000,"log_bytes":524288}},
+            "editor":{"toolchain":{"processors":{"test":{"recipe":Recipe::RustCliPool}}}}});
+        assert_eq!(time_floor(&scope, 8, 3).unwrap(), 530_000);
+        scope["inspection_package"] = json!("a".repeat(64));
+        assert_eq!(time_floor(&scope, 8, 3).unwrap(), 980_000);
+        scope.as_object_mut().unwrap().remove("inspection_package");
+        scope["editor"]["toolchain"]["processors"]["test"]["recipe"] = json!(Recipe::RustWorkspace);
+        assert_eq!(time_floor(&scope, 8, 3).unwrap(), 250_000);
+    }
     #[test]
     fn partial_disclosure_never_releases_suffix_diagnostics() {
         let base = [File {

@@ -264,6 +264,18 @@ impl State {
             };
             verify_independent(public, proof, op == Op::Ci)?;
         }
+        if op == Op::Verify && self.reg.body.inspection_package.is_some() {
+            require(
+                proof["inspection"] == request["inspection"],
+                "invalid_inspection",
+            )?;
+        }
+        inspection::check(
+            &self.reg,
+            request,
+            &proof["inspection"],
+            if op == Op::Ci { "pr" } else { "candidate" },
+        )?;
         let evidence: Record<EvidenceSet> = decode(proof["evidence"].clone())?;
         let inputs = self.inputs(op)?;
         let processor_log = if let Some(suite) = &self.profile.body.selected.toolchain.processors {
