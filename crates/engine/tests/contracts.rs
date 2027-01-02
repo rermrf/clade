@@ -23,6 +23,48 @@ fn raw() -> Value {
     ))
     .unwrap()
 }
+#[test]
+#[ignore = "requires pinned offline compilers and a non-privileged local Docker engine"]
+fn installed_contrast_projects() {
+    use std::process::Command;
+    let result = Command::new("node")
+        .arg("../../fixtures/m5-5/delivery/matrix.cjs")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let actual: Value = serde_json::from_slice(&result.stdout).unwrap();
+    for v in vectors() {
+        let report = &actual[&v.name];
+        let mut record = v.statement();
+        let s = &mut record.body.statement;
+        assert_eq!(
+            report["results"].as_object().unwrap().len(),
+            s.results.len()
+        );
+        s.inputs.subject_facts = digest("installed", report).unwrap();
+        s.inputs.materials = vec![report["artifact"].as_str().unwrap().to_owned()];
+        for item in &mut s.results {
+            item.actual =
+                serde_json::from_value(report["results"][item.criterion_id.as_str()].clone())
+                    .unwrap();
+        }
+        let expected = s.inputs.clone();
+        let excluded = [id("author")];
+        let gate = v.gate(&expected, &excluded);
+        gate.verify(&record, &Witness::for_record(&record)).unwrap();
+        record.body.statement.results.pop();
+        assert_eq!(
+            gate.verify(&record, &Witness::for_record(&record)),
+            Err("missing_result")
+        );
+        println!("PASS {} {}", v.name, report);
+    }
+}
+
 fn vectors() -> Vec<Vector> {
     serde_json::from_value(raw()["vectors"].take()).unwrap()
 }

@@ -145,8 +145,8 @@ fn upgrade_backfills_m1_without_editing_history() {
         )
         .unwrap()
         .get(0);
-    assert_eq!(storage, 13); // Only current online readers may use this database.
-    assert_eq!(installed["storage_version"], 13);
+    assert_eq!(storage, 14); // Only current online readers may use this database.
+    assert_eq!(installed["storage_version"], 14);
     assert!(
         db.execute("UPDATE clade.installation SET version=1", &[])
             .is_err()

@@ -63,11 +63,11 @@ struct Job {
     scratch: PathBuf,
     ledger: PathBuf,
     active: PathBuf,
-    black_box: String,
+    black_box: Option<String>,
     grant: CheckGrant,
     dispatch_mac: String,
 }
-pub async fn verify() -> Result<(), &'static str> {
+pub async fn verify(delivery: bool) -> Result<(), &'static str> {
     let mut bytes = vec![];
     std::io::stdin()
         .take(524289)
@@ -81,7 +81,8 @@ pub async fn verify() -> Result<(), &'static str> {
     let grant = &job.grant;
     let tag = grant.tag(key.as_bytes())?;
     if hex(&tag) != job.dispatch_mac
-        || grant.black_box.is_none()
+        || grant.black_box.is_none() != delivery
+        || job.black_box.is_none() != delivery
         || grant.diff.is_none()
         || job.registry.origin != job.profile.origin
         || job.registry.origin != job.acceptance.origin
@@ -114,7 +115,7 @@ pub async fn verify() -> Result<(), &'static str> {
             &job.scratch,
             &setting("CLADE_DOCKER_ENDPOINT")?,
             key.as_bytes(),
-            Some(&job.black_box),
+            job.black_box.as_deref(),
             active,
         )
         .await?;

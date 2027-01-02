@@ -160,10 +160,28 @@ impl Context<'_, '_> {
             return refuse("invalid_reason");
         }
         let card = self.work_card(order, action, None)?;
-        if card.serial != sql_number(serial)? || card.hash != hash {
-            return refuse("stale_card");
+        if card.serial == sql_number(serial)? && card.hash == hash {
+            self.stop_work(order, action, reason)?;
+        } else {
+            // Only an exact historical source of an installed predecessor may
+            // be withdrawn this way. Never stop the current card by accident.
+            let source = self.tx.query_opt("SELECT 1 FROM clade.work_orders o
+                JOIN clade.shipment_notes n ON n.workspace=o.workspace AND o.digest IN
+                (n.appendix->>'development',n.appendix->>'merge_approval',n.appendix->>'qualification',n.appendix->>'submission')
+                WHERE o.workspace=$1 AND o.work_order=$2 AND o.action=$3 AND o.serial=$4 AND o.digest=$5
+                AND o.serial<$6 LIMIT 1",
+                &[&self.workspace.as_str(),&order.as_str(),&action.name(),&sql_number(serial)?,&hash,&card.serial])?;
+            if source.is_none() {
+                return refuse("stale_card");
+            }
         }
-        self.stop_work(order, action, reason)?;
+        // A prior baseline change may already have consumed the immutable
+        // withdrawal slot. Explicit revocation still ends rollback rights.
+        self.tx.execute("INSERT INTO clade.shipment_events(workspace,reference,seq,reason,actor)
+            SELECT n.workspace,n.reference,m.seq+1,'revoked',$2 FROM clade.shipment_notes n JOIN clade.shipment_watermarks m USING(workspace,reference)
+            WHERE n.workspace=$1 AND $2 IN (n.appendix->>'development',n.appendix->>'merge_approval',n.appendix->>'qualification',n.appendix->>'submission')
+            AND NOT EXISTS(SELECT FROM clade.shipment_events e WHERE e.workspace=n.workspace AND e.reference=n.reference AND reason='revoked')",
+            &[&self.workspace.as_str(),&hash])?;
         Ok(json!({"order":order,"action":action,"serial":serial,"withdrawn":true,"digest":hash}))
     }
     fn insert_work(
@@ -178,7 +196,7 @@ impl Context<'_, '_> {
         let authority: i64 = decode(b["authority_rev"].clone())?;
         let repo: &str = b["repo_id"].as_str().ok_or(Error::CorruptData)?;
         let flow: i64 = decode(b["flow_ref"]["revision"].clone())?;
-        if serial > 1 {
+        if serial > 1 && !b["post_merge"].is_object() {
             self.stop_work(order, action, "superseded")?;
         }
         self.tx.execute("INSERT INTO clade.work_orders(workspace,work_order,action,serial,repo_id,authority_rev,flow,plan,plan_rev,bundle,digest)

@@ -36,7 +36,7 @@ assert.equal(bare('write-tree'),baseline.initial);
 assert.equal(put('commit',git(baseline.cwd,['cat-file','commit',baseline.base])),baseline.base);
 bare('update-ref','refs/heads/main',baseline.base,zero);
 }
-const base=gitOid(baseline.base);
+let base=gitOid(baseline.base),generation=1;
 function vector(cwd,r){
   const read=(...args)=>git(cwd,args).toString().trim();
   const h=r.head.value;
@@ -47,7 +47,7 @@ function vector(cwd,r){
     const data=git(cwd,['cat-file','blob',h+':'+path]);
     const blob=read('rev-parse',h+':'+path);
     assert.equal(read('ls-tree',h,'--',path),'100644 blob '+blob+'\t'+path);
-    return {path,op:i?'add':'modify',mode:'100644',blob:gitOid(blob),sha256:sha(data),data};
+    return {path,op:i&&generation===1?'add':'modify',mode:'100644',blob:gitOid(blob),sha256:sha(data),data};
   });
   function meta(ref,path){
     const data=git(cwd,['cat-file','blob',ref+':'+path]);
@@ -100,7 +100,7 @@ function runCheck(r,role){
     return review;
   }
   const now=nowMs(),log='independent:'+JSON.stringify(observations)+':'+r.head.value;
-  const rule=r.spec.criteria[0];assert.equal(rule.check.id,'exact-title');
+  const rule=r.spec.criteria.find(c=>c.check.id==='exact-title');assert.equal(rule.check.id,'exact-title');
   const result={criterion_id:rule.id,check_ref:rule.check,result_schema_ref:rule.result_schema_ref,actual:{kind:'exit',value:0},exit:0,verdict:'pass',log_ref:'execution',log_sha256:sha(log),elapsed_ms:now-r.started_ms};
   if(native){
     const expected=[['base','commit',r.base],['head','commit',r.head],['tree','tree',r.tree]].map(([role,object_kind,oid])=>({
@@ -137,7 +137,7 @@ function write(op,body,role){
   }else if(op==='create_pr'){
     assert.ok(!pr);assert.equal(bare('rev-parse','refs/heads/'+r.branch),r.head.value);
     const files=vector(remote,r).map(({data,...file})=>file);
-    result={head:r.head,branch:r.branch,base,intent:r.intent,number:42};
+    result={head:r.head,branch:r.branch,base,intent:r.intent,number:41+generation};
     pr={...result,target:'main',head_repo:701,base_repo:701,user:703,body:r.pr,open:true,draft:false,mergeable:true,files,changed_files:files.length,complete:true};
   }else result=runCheck(r,role);
   const reply={...common,result,applied_ms:nowMs(),intent:r.intent,action:op,request_digest:digest('publication_request',r)};
@@ -165,17 +165,24 @@ function snapshot(){
   }
   return state;
 }
+const delivery=require('./shipment-service.cjs')({root,remote,bare,git,safe,put,sha,digest,encode,secret,nowMs,snapshot,close:commit=>{pr.open=false;pr.merged=commit;}});
 const server=http.createServer(async(req,res)=>{
   // Count before routing and authentication so even a rejected write counts.
   if(process.env.CLADE_LONG_PROOF==='yes' && req.method!=='GET')attempts++;
   try{
     const path=req.url.slice('/v1/installations/702/repositories/701/'.length);
     assert.ok(req.url.startsWith('/v1/installations/702/repositories/701/'));
+    if(path.startsWith('delivery/')&& !verifying) return await delivery.serve(req,res,path,fault,calls);
     const role=req.method==='GET'?'READ':({review:'REVIEW',verify:'VERIFY',ci:'CI',publish_ref:'REF',create_pr:'PR'})[path];
     if(req.method!=='GET')assert.equal(verifying,['verify','review','ci'].includes(path));
     if(!role||req.headers.authorization!=='Bearer '+secret(role))return res.writeHead(403).end();
     const send=(code,body)=>res.writeHead(code,{'content-type':'application/json','connection':'close'}).end(JSON.stringify(body));
     if(req.method==='GET'){
+      if(path.startsWith('artifacts/')&&!verifying){
+        const k=path.slice('artifacts/'.length);assert.match(k,/^[0-9a-f]{64}$/);
+        return res.writeHead(200,{'content-type':'application/octet-stream'}).end(fs.readFileSync(join(root,k+'.bin')));
+      }
+      if(path.startsWith('preview/')&&!verifying)return send(200,{...common,result:delivery.preview(path,fault)});
       if(path.startsWith('snapshot/')){assert.ok(path.endsWith('?state=all'));const state=snapshot();
         if(fault==='hold-snapshot'&&!verifying){
           fault='';await new Promise(resolve=>{release=resolve;process.send({holding:true});});
@@ -199,13 +206,21 @@ const server=http.createServer(async(req,res)=>{
     if(fault==='timeout')return setTimeout(()=>res.destroy(),4000);
     if(['lost','short-proof'].includes(fault))return res.destroy();
     send(201,reply);
-  }catch(e){console.error('gateway assertion',e.stack?.match(/publication-service\.cjs:\d+/)?.[0],e.code||e.name);res.writeHead(422).end();}
+  }catch(e){console.error('gateway assertion',e.stack?.match(/(?:shipment|publication)-service\.cjs:\d+/g),e.code||e.name);res.writeHead(422).end();}
 });
 process.on('message',msg=>{
+  if(msg.verifyShipment||msg.shipmentProof)return delivery.receive(msg);
   if(process.env.CLADE_LONG_PROOF==='yes'){
     if(msg==='clock-1')offset=901000;
     if(msg==='clock-2')offset=1802000;
     if(msg==='release-snapshot'&&release){release();release=undefined;}
+  }
+  if(msg==='shipment-expire')offset=90000000;
+  if(msg==='shipment-next'){
+    offset=0;generation++;
+    baseline.base=bare('rev-parse','main');base=gitOid(baseline.base);
+    baseline.initial=bare('rev-parse','main^{tree}');branch=pr=review=check=undefined;
+    if(!verifying)fs.rmSync(join(root,'check.json'),{force:true});
   }
   fault=msg;
   if(!verifying){

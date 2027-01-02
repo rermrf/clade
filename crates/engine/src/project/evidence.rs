@@ -191,6 +191,20 @@ pub struct Verification<'a> {
 }
 impl Verification<'_> {
     pub fn verify(&self, evidence: &Record<EvidenceSet>, verifier: &impl Verifier) -> Validation {
+        if self.inspect(evidence, verifier)? {
+            Ok(())
+        } else {
+            Err("check_failed")
+        }
+    }
+
+    /// A genuine negative result still needs complete coverage and provenance.
+    pub fn inspect(
+        &self,
+        evidence: &Record<EvidenceSet>,
+        verifier: &impl Verifier,
+    ) -> Validation<bool> {
+        let mut success = true;
         let reg = self.registry;
         self.spec.validate_spec(self.profile, reg)?;
         let spec = &self.spec.body;
@@ -242,8 +256,14 @@ impl Verification<'_> {
             _ => return Err("environment_mismatch"),
         }
         if let Some(native) = &input.git_materials {
-            if !matches!(input.stage, Stage::Candidate | Stage::Pr)
-                || native.len() != 3
+            // Candidate and pre-merge PR proofs bind B/H/T. A closed PR
+            // recheck, build or installation also binds the actual merge M.
+            let with_merge = match input.stage {
+                Stage::Candidate => false,
+                Stage::Pr => native.len() == 4,
+                _ => true,
+            };
+            if native.len() != if with_merge { 4 } else { 3 }
                 || native[0].oid != subject.base
                 || native[1].oid == subject.base
                 || native[2].oid == subject.base
@@ -251,11 +271,15 @@ impl Verification<'_> {
             {
                 return Err("invalid_materials");
             }
-            for (m, (role, kind)) in
-                native
-                    .iter()
-                    .zip([("base", "commit"), ("head", "commit"), ("tree", "tree")])
-            {
+            if with_merge && native[..3].iter().any(|g| g.oid == native[3].oid) {
+                return Err("invalid_materials");
+            }
+            for (m, (role, kind)) in native.iter().zip([
+                ("base", "commit"),
+                ("head", "commit"),
+                ("tree", "tree"),
+                ("merge", "commit"),
+            ]) {
                 if m.role != role
                     || m.object_kind != kind
                     || !m.oid.valid()
@@ -332,7 +356,7 @@ impl Verification<'_> {
                 return Err("false_verdict");
             }
             if c.required && (r.verdict != Verdict::Pass || !passed) {
-                return Err("check_failed");
+                success = false;
             }
         }
         if spec.criteria.iter().any(|c| {
@@ -342,6 +366,6 @@ impl Verification<'_> {
         }) {
             return Err("missing_result");
         }
-        Ok(())
+        Ok(success)
     }
 }

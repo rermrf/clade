@@ -3,6 +3,7 @@
 mod cards;
 mod permits;
 pub(super) mod route;
+mod shipment;
 use route::Route;
 pub(super) mod git;
 mod proof;
@@ -45,6 +46,17 @@ enum Op {
     Ci,
     Evidence,
     Authorize,
+    Merge,
+    Build,
+    Stage,
+    PostMerge,
+    PlanPostMerge,
+    PlanPromote,
+    PlanRollback,
+    Promote,
+    Rollback,
+    Reconcile,
+    History,
     Check,
 }
 impl Op {
@@ -59,6 +71,17 @@ impl Op {
             Self::Ci => "ci",
             Self::Evidence => "evidence",
             Self::Authorize => "authorize",
+            Self::Merge => "merge",
+            Self::Build => "build",
+            Self::Stage => "stage",
+            Self::PostMerge => "post_merge",
+            Self::PlanPostMerge => "plan_post_merge",
+            Self::PlanPromote => "plan_promote",
+            Self::PlanRollback => "plan_rollback",
+            Self::Promote => "promote",
+            Self::Rollback => "rollback",
+            Self::Reconcile => "reconcile",
+            Self::History => "history",
             Self::Check => "check",
         }
     }
@@ -102,6 +125,10 @@ struct Binding {
     merge_proof: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     merge_actor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<shipment::Services>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live: Option<route::Trust>,
 }
 fn text(v: &Value) -> Result<&str> {
     v.as_str()
@@ -261,6 +288,23 @@ impl State {
                     candidate::Upload,
                     processor::{CheckGrant, projected},
                 };
+                if op == Op::Verify && self.dev["scope"]["model_permit"]["delivery"].is_object() {
+                    // delivery-verify produces one independently observed process.
+                    // Do not consume a one-shot intent for a different contract.
+                    let mut checks = self
+                        .spec
+                        .body
+                        .criteria
+                        .iter()
+                        .filter(|c| c.stages.contains(&Stage::Candidate));
+                    require(
+                        checks
+                            .next()
+                            .is_some_and(|c| c.rule.check == suite.test.component())
+                            && checks.next().is_none(),
+                        "unsupported_candidate_suite",
+                    )?;
+                }
                 let checked = self.commit()?;
                 let plan = &self.dev["scope"]["editor"];
                 let inputs = self
@@ -294,7 +338,12 @@ impl State {
                     },
                     manifest: projected(suite, &self.material.base, &inputs).map_err(invalid)?,
                     issued_ms: now,
-                    deadline_ms: self.execution_end.min(now + u64::from(suite.test_ms())),
+                    deadline_ms: if op == Op::Ci && self.dev["origin"] == "live" {
+                        decode::<u64>(self.dev["expires_at"].clone())?
+                            .min(now + u64::from(suite.test_ms()))
+                    } else {
+                        self.execution_end.min(now + u64::from(suite.test_ms()))
+                    },
                 };
                 req["verification_grant"] = json!(grant);
                 req["processors"] = json!(suite);
@@ -345,18 +394,38 @@ impl Context<'_, '_> {
         }
     }
     fn load_state(&mut self, order: &RunId, reference: &str, outbound: bool) -> Result<State> {
+        self.load_for_delivery(order, reference, outbound, false)
+    }
+    fn load_for_delivery(
+        &mut self,
+        order: &RunId,
+        reference: &str,
+        outbound: bool,
+        historical: bool,
+    ) -> Result<State> {
         require(sha256(reference) && !self.simulated()?, "invalid_reference")?;
         let c = self.work_card(order, Purpose::Develop, None)?;
         require(
-            c.approved()?
-                && (c.bundle["origin"] != "live"
-                    || (!outbound && c.bundle["scope"]["mode"] == "local"))
+            (if historical {
+                c.accepted()?
+            } else {
+                c.approved()?
+            }) && (c.bundle["origin"] != "live"
+                || (c.bundle["scope"]["mode"] == "local"
+                    && (!outbound || c.bundle["scope"]["model_permit"]["delivery"].is_object())))
                 && c.bundle["scope"]["editor"].is_object(),
             "not_approved",
         )?;
         let dev = c.bundle;
         let repo = decode(dev["repo_id"].clone())?;
         let binding = self.route(&dev, outbound)?;
+        if outbound && binding.hosted()?.delivery.is_some() {
+            require(
+                dev["scope"]["model_permit"]["experiment"].is_null()
+                    && dev["scope"]["model_permit"]["admission_only"] != true,
+                "ineligible",
+            )?;
+        }
         let local = matches!(binding, Route::Local(_));
         let reg = self.registry(&repo)?;
         let profile = self.current_profile(&decode::<Ref>(dev["profile"].clone())?, &reg)?;
@@ -439,7 +508,8 @@ impl Context<'_, '_> {
         for r in self.tx.query("SELECT action,result,digest,request,applied_ms FROM clade.publication_intents JOIN clade.publication_receipts USING(workspace,intent) WHERE workspace=$1 AND reference=$2 AND round IN (0,$3) AND (NOT $4 OR action IN ('materialize','review','verify'))",&[&ws,&reference,&round,&local])?{
             let value:Value=r.get(1);require(sum("publication_receipt",&value)?==r.get::<_,&str>(2),"invalid_receipt")?;
             let action=r.get::<_,&str>(0);
-            if outbound && dev["scope"]["mode"]=="local" && matches!(action,"review"|"verify"){
+            if outbound && dev["scope"]["mode"]=="local" && (matches!(action,"review"|"verify")
+                || (dev["origin"]=="live" && action=="ci")){
                 self.verify_envelope(&repo,&r.get(3),&value,r.get(4))?;
             }
             facts[action]=value;
@@ -465,9 +535,35 @@ impl Context<'_, '_> {
             spec,
         };
         require(
-            self.now()? < decode(state.dev["expires_at"].clone())?,
+            historical || self.now()? < decode(state.dev["expires_at"].clone())?,
             "approval_expired",
         )?;
+        if outbound && state.binding.hosted()?.delivery.is_some() {
+            state.delivery_ready()?;
+            if state.dev["origin"] == "live" {
+                self.delivery_provenance(&state.dev, &state.change["body"])?;
+                require(
+                    historical
+                        || self.now()?
+                            < decode(state.dev["scope"]["model_permit"]["expires_ms"].clone())?,
+                    "model_capability_denied",
+                )?;
+                require(
+                    state.change["schema"] == 2
+                        && state.dev["base"] == state.change["body"]["subject"]["base"]
+                        && state.commit()?["tree"] == state.change["body"]["candidate_tree"]
+                        && state.commit()?["diff"] == state.change["body"]["diff_digest"],
+                    "target_mismatch",
+                )?;
+                require(
+                    state.facts["review"]["blocking"] == false
+                        && state.facts["verify"]["record"].is_object()
+                        && state.facts["verify"]["historical"] != true
+                        && state.facts["review"]["historical"] != true,
+                    "ineligible",
+                )?;
+            }
+        }
         Ok(state)
     }
     pub(in crate::project) fn publication_status(
@@ -521,6 +617,24 @@ impl Store {
         account: &str,
         role: Role,
     ) -> Result<()> {
+        if matches!(v.action, Purpose::Promote | Purpose::Rollback) {
+            let (s, r) = self.publication_lock(|c| {
+                c.work_vote(&v, account, role, None)?;
+                let card = c.work_card(&v.order, v.action, None)?;
+                require(
+                    card.hash == v.digest
+                        && card.bundle["publication"] == reference
+                        && card.bundle["shipment"].is_object(),
+                    "stale_card",
+                )?;
+                Ok((
+                    c.load_for_delivery(&v.order, reference, true, true)?,
+                    card.bundle["shipment"].clone(),
+                ))
+            })?;
+            self.check_release(&s, &r)?;
+            return Ok(());
+        }
         let (s, op) = self.publication_lock(|c| {
             c.work_vote(&v, account, role, None)?;
             let card = c.work_card(&v.order, v.action, None)?;
@@ -528,6 +642,12 @@ impl Store {
                 card.hash == v.digest && card.bundle["publication"] == reference,
                 "stale_card",
             )?;
+            if card.bundle["post_merge"].is_object() {
+                return Ok((
+                    c.load_for_delivery(&v.order, reference, true, true)?,
+                    Op::PostMerge,
+                ));
+            }
             let op = if v.action == Purpose::Merge {
                 Op::Authorize
             } else if card.bundle.get("confirmed_ref").is_some() {
@@ -537,7 +657,11 @@ impl Store {
             };
             Ok((c.publication_state(&v.order, reference)?, op))
         })?;
-        self.observe(&s, op)?;
+        if op == Op::PostMerge {
+            self.check_closed(&s)?;
+        } else {
+            self.observe(&s, op)?;
+        }
         Ok(())
     }
     fn observe(&mut self, s: &State, op: Op) -> Result<Value> {
@@ -567,20 +691,39 @@ impl Store {
     pub fn publication(&mut self, cmd: Command) -> Result<Value> {
         let result = self.drive(&cmd);
         if let Err(Error::Refused(reason)) = &result {
-            self.publication_tx(cmd.op == Op::Check, |c| {
-                audit(
-                    c.tx,
-                    c.workspace.as_str(),
-                    c.request,
-                    &json!({"publication":cmd.op.name(),"order":cmd.order}),
-                    reason,
-                )
-            })?;
+            self.publication_tx(
+                matches!(cmd.op, Op::Check | Op::Reconcile | Op::History),
+                |c| {
+                    audit(
+                        c.tx,
+                        c.workspace.as_str(),
+                        c.request,
+                        &json!({"publication":cmd.op.name(),"order":cmd.order}),
+                        reason,
+                    )
+                },
+            )?;
         }
         result
     }
     fn drive(&mut self, cmd: &Command) -> Result<Value> {
         let op = cmd.op;
+        if matches!(
+            op,
+            Op::Merge
+                | Op::Build
+                | Op::Stage
+                | Op::PostMerge
+                | Op::PlanPostMerge
+                | Op::PlanPromote
+                | Op::PlanRollback
+                | Op::Promote
+                | Op::Rollback
+                | Op::Reconcile
+                | Op::History
+        ) {
+            return self.ship(cmd);
+        }
         require(
             sha256(&cmd.reference) && (op.purpose().is_some() == cmd.approval.is_some()),
             "invalid_input",
@@ -1001,4 +1144,18 @@ impl Context<'_, '_> {
         state.fresh(self.now()?, op)?;
         Ok(state)
     }
+}
+
+#[cfg(test)]
+pub(super) fn interop_vector() -> Value {
+    let dir = std::env::var_os("CLADE_MODEL_PERMITS").unwrap();
+    let dir = std::path::Path::new(&dir);
+    assert!(
+        dir.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("clade-a6-")
+    );
+    serde_json::from_slice(&std::fs::read(dir.join("contract-vector.json")).unwrap()).unwrap()
 }

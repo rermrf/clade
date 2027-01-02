@@ -57,7 +57,7 @@ const labels={develop:'批准本地开发',submit_pr:'推送此候选并创建 P
 const actionButton=(p,action)=>p.getByRole('button',{name:labels[action]+(action==='merge'?' #42':''),exact:true});
 async function open(p,action) {
   await p.reload();await settled(p);await click(p,'工作单审批');await settled(p);
-  const label=action==='submit_pr'&&get(action).bundle.confirmed_ref?'仅创建 PR（不推送、不合并）':labels[action];
+  const label=action==='merge'&&get(action).bundle.post_merge?'复核已合并提交（不再合并）':action==='submit_pr'&&get(action).bundle.confirmed_ref?'仅创建 PR（不推送、不合并）':labels[action];
   await p.locator('.row').filter({hasText:order}).filter({hasText:label}).click();await settled(p);
   assert.equal(await p.locator('#notice').textContent(),'');
 }
@@ -96,7 +96,7 @@ async function screen(p,action) {
 async function clickSign(p,action) {
   const before=get(action);
   const sent=p.waitForRequest(r=>r.url().endsWith('/api') && r.postDataJSON()?.op==='work_decide');
-  const button=before.bundle.confirmed_ref?p.getByRole('button',{name:'仅创建 PR（不推送、不合并）',exact:true}):actionButton(p,action);await button.focus();
+  const button=before.bundle.post_merge?p.getByRole('button',{name:'复核已合并提交（不再合并）',exact:true}):before.bundle.confirmed_ref?p.getByRole('button',{name:'仅创建 PR（不推送、不合并）',exact:true}):actionButton(p,action);await button.focus();
   assert.ok(await button.evaluate(el=>document.activeElement===el));
   await button.press('Enter');
   assert.deepEqual((await sent).postDataJSON(),request(before));
@@ -142,15 +142,18 @@ async function readOnly(p) {
 }
 async function main() {
   const reader=process.env.CLADE_PG_DATABASE==='work_context';
-  const publishing=['work_missing','work_frozen','work_native','work_wide','work_publish','work_permits','work_renew','work_reconcile','work_elapsed'].includes(process.env.CLADE_PG_DATABASE);
+  const publishing=['work_missing','work_frozen','work_native','work_wide','work_publish','work_ship','work_permits','work_renew','work_reconcile','work_elapsed'].includes(process.env.CLADE_PG_DATABASE);
   const processed=['work_sources','work_processors','work_compile','work_failure'].includes(process.env.CLADE_PG_DATABASE);
   const editor=processed || publishing || process.env.CLADE_PG_DATABASE==='work_editor';
   if (!reader && !editor) assert.equal(process.env.CLADE_PG_DATABASE,'work_browser');
+  if(process.env.CLADE_PG_DATABASE==='work_ship'){
+    for(const role of ['HOOK','PROMOTE_PROOF','ROLLBACK_PROOF'])process.env['CLADE_PUBLICATION_'+role]=require('node:crypto').randomBytes(32).toString('hex');
+  }
   if(publishing||process.env.CLADE_G5_CONTRACT==='yes')process.env.CLADE_PUBLICATION_READ=require('node:crypto').randomBytes(32).toString('hex');
   for(const k of ['CLADE_PUBLICATION_VERIFY_PROOF','CLADE_PUBLICATION_REVIEW_PROOF']){
     if(process.env.CLADE_G5_CONTRACT==='yes'){proofKeys[k]=process.env[k];delete process.env[k];}
   }
-  const server=spawn(cli,['serve'],{env:{...process.env,...proofKeys},stdio:['ignore','ignore','pipe'],windowsHide:true,timeout:(process.env.CLADE_AGENT_LAB||process.env.CLADE_PG_DATABASE==='work_permits')?420000:editor?240000:180000});
+  const server=spawn(cli,['serve'],{env:{...process.env,...proofKeys},stdio:['ignore','ignore','pipe'],windowsHide:true,timeout:(process.env.CLADE_AGENT_LAB||process.env.CLADE_SHIPMENT_PAIR||process.env.CLADE_PG_DATABASE==='work_permits')?420000:editor?240000:180000});
   let browser;
   try {
     const [ready]=await once(createInterface({input:server.stderr}),'line',{signal:AbortSignal.timeout(15000)});
@@ -184,7 +187,7 @@ async function main() {
         return;
       }
       if(publishing){
-        await require('./publication.cjs')({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,three,clickSign,vote,challenge});
+        await require('./publication.cjs')({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,officer,three,clickSign,vote,challenge});
         return;
       }
       await require('./candidate.cjs')({url,chair,get,apply,sign,propose,open,project});
@@ -402,4 +405,4 @@ async function main() {
     console.log('PASS: replacement, withdrawal, delayed ceremony, authority expiry, independent historical rollback, account/plan/access revocation');
   } finally {server.kill();await browser?.close();answers.close();process.stdin.destroy();}
 }
-main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate|publication|permit|processors|agent)\.cjs:\d+:\d+/g));process.exitCode=1;});
+main().catch(e=>{console.error(e.message,e.stack?.match(/(?:work|context|candidate|publication|shipment|permit|processors|agent)\.cjs:\d+:\d+/g));process.exitCode=1;});

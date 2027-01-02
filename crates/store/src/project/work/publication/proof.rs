@@ -8,11 +8,11 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use std::num::NonZeroU64;
 
-struct Attestation<'a> {
-    statement: String,
-    id: EventId,
-    logs: &'a Value,
-    processor_log: Option<(String, String)>,
+pub(super) struct Attestation<'a> {
+    pub(super) statement: String,
+    pub(super) id: EventId,
+    pub(super) logs: &'a Value,
+    pub(super) processor_log: Option<(String, String)>,
 }
 impl Verifier for Attestation<'_> {
     fn authentic(&self, _: &Issuer, id: &EventId, digest: &str) -> bool {
@@ -29,6 +29,35 @@ impl Verifier for Attestation<'_> {
             .is_some_and(|s| !s.is_empty() && s.len() <= 4096 && hash(s.as_bytes()) == sha)
     }
 }
+pub(super) fn verify_independent(public: &str, proof: &Value, ci: bool) -> Result<()> {
+    use ring::signature::{ED25519, UnparsedPublicKey};
+    let mut payload = proof.clone();
+    let signed = payload
+        .as_object_mut()
+        .and_then(|p| p.remove("signature"))
+        .ok_or_else(|| invalid("missing_signature"))?;
+    let bytes = |s: &str, n: usize| -> Result<Vec<u8>> {
+        require(s.len() == 2 * n && s.is_ascii(), "invalid_signature")?;
+        (0..n)
+            .map(|i| {
+                u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
+                    .map_err(|_| invalid("invalid_signature"))
+            })
+            .collect()
+    };
+    let domain = if ci {
+        "delivery_ci"
+    } else {
+        "delivery_verification"
+    };
+    UnparsedPublicKey::new(&ED25519, bytes(public, 32)?)
+        .verify(
+            &canonical(domain, &payload).map_err(invalid)?,
+            &bytes(text(&signed)?, 64)?,
+        )
+        .map_err(|_| invalid("invalid_signature"))
+}
+
 impl Material {
     pub(in crate::project::work) fn git_materials(&self, h: &Value) -> Result<Vec<GitMaterial>> {
         let body = &self.record["body"];
@@ -182,7 +211,10 @@ impl State {
                 )?;
                 blocking |= review["decision"] == "blocked";
             }
-            if self.dev["scope"]["model_permit"]["experiment"]["source"] == "real" {
+            let model = clade_engine::device::context::agent::v2::experiment::binding(
+                &self.dev["scope"]["model_permit"],
+            );
+            if model["source"] == "real" {
                 use ring::signature::{ED25519, UnparsedPublicKey};
                 let raw = |v: &Value, n: usize| -> Result<Vec<u8>> {
                     let s = text(v)?;
@@ -194,17 +226,22 @@ impl State {
                         })
                         .collect()
                 };
-                let public = raw(
-                    &self.dev["scope"]["model_permit"]["experiment"]["reviewer"],
-                    32,
-                )?;
+                let public = raw(&model["reviewer"], 32)?;
                 let sig = raw(&proof["review_signature"], 64)?;
                 let files=observations.iter().map(|o|json!({"path":o["path"],"sha256":o["sha256"],
                     "offset":o["offset"],"decision":o["decision"],"note":proof["logs"][o["path"].as_str().unwrap_or_default()]})).collect::<Vec<_>>();
                 let signed = json!({"request_digest":proof["request_digest"],"session":proof["session"],"principal":principal,"head":proof["head"],"files":files});
                 UnparsedPublicKey::new(&ED25519, public)
                     .verify(
-                        &canonical("experiment_review", &signed).map_err(invalid)?,
+                        &canonical(
+                            if model["purpose"] == "delivery" {
+                                "delivery_review"
+                            } else {
+                                "experiment_review"
+                            },
+                            &signed,
+                        )
+                        .map_err(invalid)?,
                         &sig,
                     )
                     .map_err(|_| invalid("missing_review"))?;
@@ -212,6 +249,20 @@ impl State {
             return Ok(
                 json!({"blocking":blocking,"reviewer":principal,"session":proof["session"],"observations":observations,"proof":sum("review_proof",&reply)?}),
             );
+        }
+        if let Some(x) = self.dev["scope"]["model_permit"].get("delivery") {
+            let public = if op == Op::Ci {
+                &self
+                    .binding
+                    .hosted()?
+                    .live
+                    .as_ref()
+                    .ok_or_else(|| invalid("ineligible"))?
+                    .ci
+            } else {
+                text(&x["authority"]["verifier"])?
+            };
+            verify_independent(public, proof, op == Op::Ci)?;
         }
         let evidence: Record<EvidenceSet> = decode(proof["evidence"].clone())?;
         let inputs = self.inputs(op)?;
@@ -314,4 +365,19 @@ impl State {
         }
         Ok(result)
     }
+}
+
+#[test]
+#[ignore = "temporary keys from CLADE_DELIVERY_VECTOR in a6.test.cjs"]
+fn signed_delivery_interop() {
+    let v = interop_vector();
+    let verify = text(&v["record"]["permit"]["delivery"]["authority"]["verifier"]).unwrap();
+    let ci = text(&v["ciKey"]).unwrap();
+    verify_independent(verify, &v["evidence"], false).unwrap();
+    verify_independent(ci, &v["ci"], true).unwrap();
+    assert!(verify_independent(verify, &v["ci"], true).is_err());
+    assert!(verify_independent(ci, &v["ci"], false).is_err());
+    let mut altered = v["evidence"].clone();
+    altered["statement"] = json!("tampered");
+    assert!(verify_independent(verify, &altered, false).is_err());
 }

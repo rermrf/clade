@@ -148,6 +148,9 @@ impl Store {
         let id = Uuid::parse_str(delivery)
             .map_err(|_| failure("invalid_delivery"))?
             .to_string();
+        if let Some(result) = self.publication_hook(&id, signature, body)? {
+            return Ok(result);
+        }
         let policy = Policy::load(self.workspace.as_str())?;
         let (pr, head) = policy.webhook(signature, body)?;
         let fingerprint = hash(body);
@@ -501,6 +504,7 @@ impl Context<'_, '_> {
                LEFT JOIN clade.delivery_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
                UNION ALL SELECT i.intent,i.request->>'order',i.action,i.reference FROM clade.publication_intents i
                LEFT JOIN clade.publication_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
+               UNION ALL SELECT intent,work_order,action,reference FROM clade.open_shipments WHERE workspace=$1 AND action<>'merge'
                UNION ALL SELECT p.intent,w.work_order,'merge',p.reference FROM clade.permit_status p
                JOIN clade.work_orders w ON w.workspace=p.workspace AND w.digest=p.approval
                WHERE p.workspace=$1 AND p.intent IS NOT NULL AND (p.state='possibly_sent' OR p.frozen)
@@ -772,6 +776,42 @@ impl Context<'_, '_> {
              ORDER BY a.run",
             &[&self.workspace.as_str(), &repository.as_str(), &path],
         )?;
-        Ok(rows.iter().map(|r| r.get(0)).collect())
+        let mut items: Vec<Value> = rows.iter().map(|r| r.get(0)).collect();
+        items.extend(self.shipment_notes(repository, path, None)?);
+        Ok(items)
+    }
+    pub(crate) fn shipment_notes(
+        &mut self,
+        repository: &clade_engine::RepositoryId,
+        path: &str,
+        order: Option<&str>,
+    ) -> Result<Vec<Value>> {
+        let rows=self.tx.query("SELECT n.appendix,n.digest FROM clade.shipment_notes n
+            JOIN clade.documents d ON d.workspace=n.workspace AND d.doc=n.appendix#>>'{subject,binding,design,id}'
+            JOIN clade.documents p ON p.workspace=n.workspace AND p.doc=n.appendix#>>'{subject,binding,plan,id}'
+            JOIN clade.workspaces w ON w.workspace=n.workspace
+            WHERE n.workspace=$1 AND n.repository=$2 AND $3=ANY(n.paths) AND ($4::text IS NULL OR n.appendix->>'order'=$4)
+            AND d.head=d.effective AND d.head=(n.appendix#>>'{subject,binding,design,revision}')::bigint
+            AND p.head=p.effective AND p.head=(n.appendix#>>'{subject,binding,plan,revision}')::bigint
+            AND w.access_epoch=(n.appendix#>>'{subject,access_epoch}')::bigint
+            AND NOT EXISTS(SELECT FROM clade.shipment_events e WHERE e.workspace=n.workspace AND e.reference=n.reference AND reason<>'admitted')
+            AND NOT EXISTS(SELECT FROM clade.repository_holds h WHERE h.workspace=n.workspace AND h.repository=n.repository)
+            AND NOT EXISTS(SELECT FROM clade.project_registry z WHERE z.workspace=n.workspace AND z.repo_id=n.appendix->>'repo_id' AND z.rev>(n.appendix#>>'{subject,policy_rev}')::bigint)
+            AND NOT EXISTS(SELECT FROM clade.work_authorities a WHERE a.workspace=n.workspace AND a.repo_id=n.appendix->>'repo_id' AND a.rev>(n.appendix->>'authority_rev')::bigint)
+            AND NOT EXISTS(SELECT FROM clade.work_reviews r JOIN clade.people u USING(workspace,account) WHERE r.workspace=n.workspace
+            AND r.digest IN(n.appendix->>'submission',n.appendix->>'development',n.appendix->>'merge_approval',n.appendix->>'qualification') AND (u.revoked OR u.passkey IS NULL OR u.duty<>r.event->>'role'))
+            ORDER BY n.reference",&[&self.workspace.as_str(),&repository.as_str(),&path,&order])?;
+        rows.iter()
+            .map(|row| {
+                let note: Value = row.get(0);
+                if clade_engine::project::service::digest("as_built", &note)
+                    .map_err(|_| Error::CorruptData)?
+                    != row.get::<_, &str>(1)
+                {
+                    return Err(Error::CorruptData);
+                }
+                Ok(note)
+            })
+            .collect()
     }
 }

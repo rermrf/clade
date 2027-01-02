@@ -11,7 +11,10 @@ fn setting(key: &str) -> Result<String, &'static str> {
 async fn run() -> Result<(), &'static str> {
     let args: Vec<_> = env::args_os().skip(1).collect();
     if args.len() == 1 && args[0] == "experiment-verify" {
-        return experiment::verify().await;
+        return experiment::verify(false).await;
+    }
+    if args.len() == 1 && args[0] == "delivery-verify" {
+        return experiment::verify(true).await;
     }
     if args.len() == 1 && args[0] == "experiment-processors" {
         return experiment::processors(setting("CLADE_TEST_IMAGE")?);

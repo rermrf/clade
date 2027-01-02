@@ -16,7 +16,7 @@ const contract=JSON.parse(execFileSync(process.env.CLADE_TEST_AGENTD||path.resol
 const text=JSON.stringify({decision:{action:'stop'}});
 const good=()=>response({model:contract.model,max_output_tokens:4096},text);
 
-function fixture(t,live=false,termsOverride={},compatible){
+function fixture(t,live=false,termsOverride={},compatible,delivery=false){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'clade-a6-'));
   const file=p=>path.join(dir,p);
   const handles=[];
@@ -39,6 +39,14 @@ function fixture(t,live=false,termsOverride={},compatible){
     Object.assign(account,{model,provider:compatible.id,endpoint,protocol:compatible.protocol});
     Object.assign(termsOverride,{model,compatible,endpoint,protocol_evidence:sha('offline')});
   }
+  const identities={};
+  if(delivery){
+    cfg.purpose=account.purpose='delivery';
+    for(const role of ['b1','b2','attestor','verifier','reviewer','ci']){
+      const pair=crypto.generateKeyPairSync('ed25519');
+      identities[role]={...pair,pub:Buffer.from(pair.publicKey.export({format:'jwk'}).x,'base64url')};
+    }
+  }
   const config=write('config',cfg);
   const metadata={workspace:'library',repo_id:'local-books',order:'work-1',processors:sha('suite'),data_class:'public',
     base:{algorithm:'sha1',value:'f'.repeat(40)},suite:sha(box),region:'test',retention:'approved',destruction:'after',
@@ -48,7 +56,12 @@ function fixture(t,live=false,termsOverride={},compatible){
     tokens_per_byte:1,usage:'responses-usage/v1',token_evidence:sha('test bound'),price_evidence:sha('test price'),
     reconciliation:sha('test id'),retention_evidence:sha('test retention'),...termsOverride};
   metadata.reviewer=sha('test reviewer');metadata.terms=sha(JSON.stringify(terms));write('terms.json',terms);
-  const p=select('template',config,write('meta',metadata)),x=p.experiment;
+  if(delivery){
+    metadata.reviewer=identities.reviewer.pub.toString('hex');
+    metadata.authority=Object.fromEntries(['b1','b2','attestor','verifier'].map(k=>[k,identities[k].pub.toString('hex')]));
+    metadata.task='Offline contract only';
+  }
+  const p=select('template',config,write('meta',metadata)),x=p.delivery||p.experiment;
   if(!live){
     delete x.terms;delete x.reviewer;
     Object.assign(account,{source:'synthetic',project:'offline'});
@@ -60,14 +73,19 @@ function fixture(t,live=false,termsOverride={},compatible){
     ranges:{read:['src/lib.rs','src/normalize.rs','src/types.rs'],compile:['Cargo.lock','Cargo.toml','src/lib.rs','src/normalize.rs','src/types.rs','tests/protected.rs']},
     editor:{toolchain:{processors:{test:{id:'rust'}}},writes:[{path:'src/lib.rs',ops:['modify']},{path:'src/normalize.rs',ops:['add']}]},mandatory:[],
     optional:[{source:{kind:'section'},byte_range:[0,10]}]};
+  if(delivery){
+    scope.data_policy={class:p.data_class,inference_outbound:true};
+    scope.editor.snapshot={source_ref:'local-source'};
+    scope.processors_digest=p.processors;
+  }
   write('scope.json',scope);
   write('black-box.rs',box);
-  write('active.json',{policy,generation:1,suite:x.suite});
+  write(delivery?'active-'+policy+'.json':'active.json',{policy,generation:1,suite:x.suite});
   write('proxy-'+policy+'.key',key);
   const record={permit:p,scope_digest:sha('clade/scope/v2\n'+encode(scope)),development:sha('order')};
   if(live){
     for(const role of ['B1','B2']){
-      const {privateKey,publicKey}=crypto.generateKeyPairSync('ed25519');
+      const {privateKey,publicKey}=identities[role.toLowerCase()]||crypto.generateKeyPairSync('ed25519');
       write(role+'.pub',Buffer.from(publicKey.export({format:'jwk'}).x,'base64url'));
       record[role]=crypto.sign(null,message(role,record),privateKey).toString('hex');
     }
@@ -75,7 +93,7 @@ function fixture(t,live=false,termsOverride={},compatible){
   write(policy+'.json',record);write('config',{...cfg,policy});
   const a=approve(dir,policy,contract,live);
   const envelope=(call,edit=()=>{})=>{
-    const f={protocol:p.adapter,call_id:call,origin:p.origin,goal:contract.task,instructions:contract.developer[1],
+    const f={protocol:p.adapter,call_id:call,origin:p.origin,goal:delivery?x.task:contract.task,instructions:contract.developer[1],
       method:'turn/start',test:'rust',seq:0,issued:[],remaining:{turns:7,tests:3,output_bytes:4096},
       files:[],inputs:[],available:scope.optional,selected:[],writes:scope.editor.writes,diagnostic:{},review:{},patch:'',
       draft:sha('draft'),round:1,previous:record.scope_digest,thread:'logical'};
@@ -88,7 +106,8 @@ function fixture(t,live=false,termsOverride={},compatible){
     const raw=canonical(compatible?.protocol==='chat'?require('../../infra/a6/compatible.cjs').chatBody(body):body);
     const context={order:record.development,stop_ms:expires_ms,wire:sha(wire),fence:{epoch:1},
       context:{policy:x,scope:record.scope_digest,thread:f.thread,round:1,previous:f.previous,draft:f.draft,
-        parts:sha('clade/experiment_parts/v2\n'+encode(f.inputs.map(i=>i.reference)))}};
+        ...(delivery?{reservation:{input:x.input,output:x.output,fee_micros:hold(x),source:'real'}}:{}),
+        parts:sha((delivery?'clade/delivery_parts/v2\n':'clade/experiment_parts/v2\n')+encode(f.inputs.map(i=>i.reference)))}};
     const intent={context,client_request:'clade-'+call,physical_thread:'thread',physical_turn:'turn',process:sha('pid'),
       body_sha256:sha(raw),input_bytes:Buffer.byteLength(raw)};
     return {raw,ticket:[call,'thread','turn',intent.process,context],intent};
@@ -105,8 +124,67 @@ function fixture(t,live=false,termsOverride={},compatible){
       meter:p.meter,status:'completed',model:x.model,reply_sha256:sha(text),output_bytes:text.length,observed_ms:Date.now(),usage};
     return {fact,tag:tag(key,policy,intent.body_sha256,fact,text.length)};
   }
-  return {a,x,p,dir,write,file,open,proof,policy,account,cfg,config,envelope};
+  return {a,x,p,dir,write,file,open,proof,policy,account,cfg,config,envelope,identities};
 }
+test('formal Local grant has independent roles, billing witness and no conversion from A6',t=>{
+  const {a,x,p,dir,write,open,proof,policy,config,envelope,identities}=fixture(t,true,{},undefined,true);
+  const {challenge}=require('../../infra/a6/witness.cjs');
+  const {raw,ticket,intent}=envelope('formal');
+  checkBody(raw,contract,a,ticket);
+  assert.throws(()=>checkBody(canonical({...JSON.parse(raw),tools:['shell']}),contract,a,ticket));
+  assert.throws(()=>checkPolicy({...p,experiment:x},contract,true));
+  assert.throws(()=>checkPolicy({...p,delivery:{...x,purpose:'experiment'}},contract,true));
+  assert.throws(()=>checkPolicy({...p,delivery:{...x,source:'synthetic'}},contract,true));
+  assert.throws(()=>checkPolicy({...p,delivery:{...x,reviewer:x.authority.attestor}},contract,true));
+  assert.throws(()=>checkPolicy({...p,delivery:{...x,authority:{...x.authority,verifier:x.authority.b1}}},contract,true));
+  assert.ok(message('B1',a.record).toString().startsWith('clade/delivery/B1/v1'));
+  const book=open();
+  assert.equal(select('check',config).outbound,false);
+  assert.throws(()=>select('serve',config,'disabled'),/disabled/);
+  const held=book.reserve(a,'formal',intent);book.mark('formal',held,()=>{});
+  const receipt=proof('formal',intent);
+  const f=receipt.fact;
+  assert.equal(f.witness,undefined);
+  const observation=Object.fromEntries(['project','identity','model','tier','client_request','request','response','body_sha256','reply_sha256','usage','price','fee_micros'].map(k=>[k,f[k]]));
+  const independent={observation,evidence_sha256:sha('offline independent evidence')};
+  assert.throws(()=>challenge(policy,f,{observation}));
+  assert.throws(()=>challenge(policy,{...f,fee_micros:0},independent));
+  assert.throws(()=>challenge(policy,{...f,source:'synthetic'},independent));
+  const attestation=challenge(policy,f,independent);
+  const signature=crypto.sign(null,attestation.message,identities.attestor.privateKey);
+  assert.ok(!crypto.verify(null,attestation.message,identities.verifier.publicKey,signature));
+  assert.ok(!crypto.verify(null,challenge(sha('other'),f,independent).message,identities.attestor.publicKey,signature));
+  const receipts=path.join(dir,'independent');
+  fs.mkdirSync(receipts);
+  write('independent/'+policy+'-'+f.body_sha256+'.json',{provider_record:attestation.provider_record,signature:signature.toString('hex')});
+  if(process.env.CLADE_DELIVERY_VECTOR==='yes'){
+    // Test-only cross-language signatures, no persistent grants or network.
+    const sign=(role,domain,fact)=>crypto.sign(null,Buffer.from(checker.bytes(domain,fact)),identities[role].privateKey).toString('hex');
+    const fields={request_digest:sha(raw),statement:sha('checked')};
+    const evidence={...fields,signature:sign('verifier','delivery_verification',fields)};
+    const ci={...fields,signature:sign('ci','delivery_ci',fields)};
+    write('contract-vector.json',{record:a.record,scope:a.scope,intent,receipt,evidence,ci,ciKey:identities.ci.pub.toString('hex')});
+    const env={...process.env,CLADE_MODEL_PERMITS:dir,CLADE_DELIVERY_RECONCILIATIONS:receipts};
+    delete env.CLADE_PUBLICATION_LIVE_BINDING;
+    const output=execFileSync('cargo',['test','--locked','--offline','-p','clade-store','--lib',
+      'signed_delivery_interop','--','--ignored','--test-threads=1'],{env,windowsHide:true,encoding:'utf8',timeout:180000});
+    assert.match(output,/3 passed; 0 failed/);
+  }
+  book.unknown('formal','reset',{});assert.throws(()=>book.capacity(a),/pending/);
+  book.settle(a,'formal',held,receipt,true);
+  assert.equal(book.get('formal').state,'discarded');
+  write('active-'+policy+'.json',{policy,generation:2,suite:x.suite});
+  assert.throws(()=>approve(dir,policy,contract,true),/revoked/);
+});
+test('checker propagates only the pinned Rust pool image to the cold job',()=>{
+  const image=sha('test-pool'),scope={editor:{toolchain:{processors:{verify:{recipe:'rust_cli_pool',image_digest:image}}}}};
+  const pinned={CLADE_RUST_POOL_IMAGE:image};
+  assert.deepEqual(checker.poolConfig(scope,{...pinned,OTHER:'unused'}),pinned);
+  assert.throws(()=>checker.poolConfig(scope,{}),/pool_not_registered/);
+  assert.throws(()=>checker.poolConfig(scope,{CLADE_RUST_POOL_IMAGE:sha('other')}),/pool_not_registered/);
+  scope.editor.toolchain.processors.verify.recipe='rust_workspace';
+  assert.deepEqual(checker.poolConfig(scope,pinned),{});
+});
 test('no-network real-shape preflight, no implicit activation, incompatible identities',t=>{
   const {config,write,p,policy,a,dir}=fixture(t,true);
   assert.equal(select('plan',config,write('permit',p)).worst,134352);
@@ -407,6 +485,22 @@ test('stale backup cannot reactivate an earlier balance',t=>{
   db.reserve(a,'one',envelope('one').intent);
   assert.throws(()=>new Ledger(file('books/old')),/history_incomplete/);
 });
+test('delivery inspection preserves literal portable paths in Git',t=>{
+  const {dir,file}=fixture(t,true),root=file('blind');
+  const selected=select('prepare',root),repo=path.join(root,selected.variant,'repository');
+  const paths=['src/a b.rs','src/a..b.rs'];
+  for(const name of paths)fs.writeFileSync(path.join(repo,name),'// new file\n');
+  git(repo,['add','src']);
+  const tree=git(repo,['write-tree']).toString().trim();
+  const head=git(repo,['-c','user.name=Review','-c','user.email=nobody@clade.invalid','commit-tree',tree,
+    '-p',selected.base.value,'-m','Review paths']).toString().trim();
+  const req={base:selected.base,head:{algorithm:'sha1',value:head},tree:{value:tree},intent:sha(dir),action:'review',
+    reference:sha('change'),service:{principal:'reviewer'},paths};
+  assert.deepEqual(checker.inspection(repo,req,true).files.map(f=>f.path),paths);
+  for(const p of ['src/../b.rs','src/.git/config','src/con.rs','src/a b.rs ']){
+    assert.throws(()=>checker.inspection(repo,{...req,paths:[p]},true));
+  }
+});
 test('independent blind inputs, separate hidden tests, signed file-level veto at H',async t=>{
   const {dir,file,write,p}=fixture(t,true),root=file('blind');
   const selected=select('prepare',root),folder=path.join(root,selected.variant),repo=path.join(folder,'repository');
@@ -428,6 +522,10 @@ test('independent blind inputs, separate hidden tests, signed file-level veto at
     files:view.files.map(v=>({path:v.path,sha256:v.sha256,offset:0,note:'missing behavior',decision:'blocked'}))};
   const signature=crypto.sign(null,Buffer.from(checker.bytes('experiment_review',report)),privateKey).toString('hex');
   assert.equal(checker.review(repo,req,{report,signature},pub).observations[0].decision,'blocked');
+  assert.throws(()=>checker.review(repo,req,{report,signature},pub,true));
+  const deliverySignature=crypto.sign(null,Buffer.from(checker.bytes('delivery_review',report)),privateKey).toString('hex');
+  assert.equal(checker.review(repo,req,{report,signature:deliverySignature},pub,true).observations[0].decision,'blocked');
+  assert.throws(()=>checker.review(repo,req,{report,signature:deliverySignature},pub));
   for(const extra of [{...report,before:view.before},{...report,files:report.files.map(o=>({...o,bytes:1}))}]){
     const signed=crypto.sign(null,Buffer.from(checker.bytes('experiment_review',extra)),privateKey).toString('hex');
     assert.throws(()=>checker.review(repo,req,{report:extra,signature:signed},pub),/unsigned_review/);

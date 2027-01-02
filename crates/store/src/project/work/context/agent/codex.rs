@@ -1,5 +1,5 @@
 //! Controller-owned single dispatch to a local authenticated gateway. Only
-//! separately authorized experiment permits may reach the live gateway.
+//! independently authorized, purpose-specific permits may reach the live gateway.
 use super::*;
 use clade_engine::device::context::agent::{Response, v2};
 pub(in crate::project::work::context) fn enabled(scope: &Value) -> bool {
@@ -170,6 +170,7 @@ pub(super) fn fill(
     payload["remaining"] = json!({"turns":8u8.saturating_sub(usage.turns+1),"tests":3usize.saturating_sub(usage.tests),"output_bytes":v2::OUTPUT});
     Ok(())
 }
+mod delivery;
 mod experiment;
 pub(super) fn approval(
     allowed: &Value,
@@ -179,7 +180,7 @@ pub(super) fn approval(
 ) -> Result<bool> {
     let permit = &scope["model_permit"];
     let expected = json!({"permit":permit,"scope_digest":scope_digest,"development":grant});
-    if !permit["experiment"].is_object() {
+    if !v2::experiment::metered(permit) {
         return Ok(*allowed == expected);
     }
     experiment::approvals(allowed, expected, key(&scope["model_policy_ref"])?)
@@ -202,18 +203,24 @@ fn secret(permit: &str, expected: &Value) -> Result<Vec<u8>> {
 pub(super) fn authorized(scope: &Value) -> Result<()> {
     if enabled(scope) {
         let p = &scope["model_permit"];
-        if p["experiment"].is_object() {
+        if v2::experiment::metered(p) {
             let x = v2::experiment::Policy::parse(p).map_err(invalid)?;
             ensure(
                 x.source != "real"
                     || (!cfg!(any(feature = "simulation", feature = "delivery-lab"))
-                        && std::env::var("CLADE_A6_ENABLE").ok().as_deref()
+                        && std::env::var(if x.purpose == "delivery" {
+                            "CLADE_DELIVERY_MODEL_ENABLE"
+                        } else {
+                            "CLADE_A6_ENABLE"
+                        })
+                        .ok()
+                        .as_deref()
                             == scope["model_policy_ref"].as_str()),
                 "model_capability_denied",
             )?;
             secret(
                 key(&scope["model_policy_ref"])?,
-                &p["experiment"]["proxy_key"],
+                &v2::experiment::binding(p)["proxy_key"],
             )?;
             return Ok(());
         }
@@ -240,7 +247,7 @@ pub(super) fn capacity(scope: &Value, parts: &[Part], reserve: &mut Usage) -> Re
     let limits = &scope["context_budget"];
     let profile = &v2::experiment::profile(&scope["model_permit"]);
     let mut edits = decode::<usize>(profile["edits"].clone())?;
-    if scope["model_permit"]["experiment"].is_object() && reserve.turns > 0 {
+    if v2::experiment::metered(&scope["model_permit"]) && reserve.turns > 0 {
         edits = edits.saturating_sub(reserve.tests);
         ensure(edits >= 2, "context_overflow")?;
     }
@@ -400,10 +407,10 @@ impl Context<'_, '_> {
         ensure(self.tx.query_opt("SELECT FROM clade.context_requests WHERE workspace=$1 AND result->>'kind'='codex_sent' AND (result->>'call_id'=$2 OR result->>'physical_thread'=$3 OR result->>'process'=$4 OR result->>'physical_turn'=$5) LIMIT 1",&[&self.workspace.as_str(),&call_id.as_str(),thread,process,turn])?.is_none(),"call_conflict")?;
         let body = v2::normalize(raw, thread, turn, wire).map_err(invalid)?;
         let mut binding = None;
-        let body = if permit["experiment"].is_object() {
+        let body = if v2::experiment::metered(permit) {
             let x = v2::experiment::Policy::parse(permit).map_err(invalid)?;
             binding = Some(
-                json!({"policy":x,"scope":l.bundle["scope_digest"],"thread":pending["thread"],"draft":pending["draft"],"previous":pending["previous"],"round":pending["round"],"reservation":pending["reserved"],"parts":proof("experiment_parts",&pending["inputs"])?}),
+                json!({"policy":x,"scope":l.bundle["scope_digest"],"thread":pending["thread"],"draft":pending["draft"],"previous":pending["previous"],"round":pending["round"],"reservation":pending["reserved"],"parts":proof(if x.purpose=="delivery"{"delivery_parts"}else{"experiment_parts"},&pending["inputs"])?}),
             );
             x.request(&body).map_err(invalid)?
         } else {

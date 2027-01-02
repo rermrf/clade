@@ -4,9 +4,11 @@ const {isDeepStrictEqual}=require('node:util');
 const http=require('node:http'), https=require('node:https');
 const {encode,requireThat,id,nat,positive,sha,hex,canonical,equal}=require('./policy.cjs');
 const {endpoint,chatBody,chatResult}=require('./compatible.cjs');
-const validPaths=new Set(['src/lib.rs','src/types.rs','src/normalize.rs']);
+const microPaths=new Set(['src/lib.rs','src/types.rs','src/normalize.rs']);
 function checkBody(raw,contract,a,ticket) {
   const {x,record,scope}=a;
+  const delivery=x.purpose==='delivery';
+  const validPaths=delivery?new Set([...scope.ranges.read,...scope.editor.writes.map(w=>w.path)]):microPaths;
   const [call,thread,turn,processId,b]=ticket;
   requireThat(ticket.length===5 && [call,thread,turn].every(id) && thread!==turn
     && /^[a-f0-9]{64}$/.test(processId) && b.order===record.development && b.context.scope===record.scope_digest
@@ -35,15 +37,15 @@ function checkBody(raw,contract,a,ticket) {
     && f.files.every(i=>only(i,['path','bytes','sha256'])&&hex(i.sha256)&&nat(i.bytes))
     && f.call_id===call && f.protocol==='clade.agent.v2' && f.thread===b.context.thread
     && f.draft===b.context.draft && f.previous===b.context.previous && f.round===b.context.round
-    && f.origin===record.permit.origin && f.goal===contract.task && f.instructions===contract.developer[1]
+    && f.origin===record.permit.origin && f.goal===(delivery?x.task:contract.task) && f.instructions===contract.developer[1]
     && f.files.every(file=>validPaths.has(file.path) && !('text' in file))
     && f.available.every(item=>!item.source.path||validPaths.has(item.source.path))
-    && f.inputs.every(({reference:r})=>!r.path && (!r.source.path||validPaths.has(r.source.path)))
+    && f.inputs.every(({reference:r})=>(!r.path||delivery&&r.source==='baseline'&&validPaths.has(r.path)) && (!r.source.path||validPaths.has(r.source.path)))
     && f.selected.every(s=>f.available[s.index].source.kind==='draft')
     && !wire.includes('PRIVATE-COMPILE'),'invalid_disclosure');
   const refs=f.inputs.map(v=>v.reference);
   const fixed=scope.mandatory.map(v=>({...v,class:'required'}));
-  requireThat(sha('clade/experiment_parts/v2\n'+encode(refs))===b.context.parts
+  requireThat(sha((delivery?'clade/delivery_parts/v2\n':'clade/experiment_parts/v2\n')+encode(refs))===b.context.parts
     && equal(f.writes,scope.editor.writes) && equal(f.available.slice(0,scope.optional.length),scope.optional)
     && equal(refs.slice(0,fixed.length),fixed)
     && f.available.slice(scope.optional.length).every(v=>v.source.kind==='draft'&& v.source.draft_ref===f.draft

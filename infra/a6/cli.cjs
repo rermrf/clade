@@ -1,7 +1,7 @@
 'use strict';
 // No fetch, credential lookup or ledger creation during preflight.
-const fs=require('node:fs'),path=require('node:path');
-const {canonical,requireThat,sha,read,jsonFile,hex,permitId,message,approve,checkPolicy,hold}=require('./policy.cjs');
+const path=require('node:path');
+const {canonical,requireThat,sha,read,privateFile,jsonFile,hex,permitId,message,approve,checkPolicy,hold}=require('./policy.cjs');
 const {Ledger,verifyProof}=require('./ledger.cjs');
 const {serve,exportProof,exportUnsent}=require('./gateway.cjs');
 const {prepare}=require('./blind.cjs');
@@ -38,12 +38,17 @@ function select(call,file,arg) {
       processors:m.processors,model:'responses-v1',provider:x.compatible?.id||'openai',data_class:m.data_class,adapter:'clade.agent.v2',
       destination:x.route,region:x.region,retention:x.retention,meter:'responses-usage/v1',outbound:true,
       fee_micros:x.total,expires_ms:m.expires_ms,receipt_key:m.receipt_key,max_calls:8,admission_only:false,experiment:x};
+    if(cfg.purpose==='delivery'){
+      requireThat(account.purpose==='delivery' && !cfg.compatible,'invalid_account');
+      p.delivery={...x,purpose:'delivery',task:m.task,authority:m.authority,suite:p.processors};
+      delete p.experiment;
+    }else requireThat(!cfg.purpose||cfg.purpose==='experiment');
     checkPolicy(p,contract,true);
     return p;
   }
   if(call==='plan'){
     const p=jsonFile(arg),x=checkPolicy(p,contract,true);
-    requireThat(p.experiment.input>=25600,'unproven_token_limit');
+    requireThat(x.input>=25600,'unproven_token_limit');
     return {id:permitId(p),single:hold(x),worst:hold(x)*p.max_calls,authorized:false};
   }
   if(call==='init'){
@@ -93,8 +98,11 @@ function select(call,file,arg) {
   }
   requireThat(['check','serve'].includes(call));
   const policy=cfg.policy,dir=cfg.directory;
-  if(call==='serve')requireThat(arg===policy && process.env.CLADE_A6_ENABLE===policy,'disabled');
+  const delivery=cfg.purpose==='delivery';
+  const enabled=delivery?process.env.CLADE_DELIVERY_MODEL_ENABLE:process.env.CLADE_A6_ENABLE;
+  if(call==='serve')requireThat(arg===policy && enabled===policy,'disabled');
   const {x,record}=approve(dir,policy,contract,true);
+  requireThat(delivery===(x.purpose==='delivery') && delivery===(cfg.account.purpose==='delivery'),'wrong_purpose');
   requireThat(canonical(cfg.compatible??false)===canonical(x.compatible??false)
     && (!x.compatible || (cfg.model===x.model && cfg.account.limit<=2000000
       && cfg.account.provider===x.compatible.id && cfg.account.endpoint===x.route
@@ -112,23 +120,18 @@ function select(call,file,arg) {
     ledger.close();
     return {policy,model:x.model,price:x.price.version,single:hold(x),total:x.total,credential_checked:false,outbound:false};
   }
-  requireThat(arg===policy && process.env.CLADE_A6_ENABLE===policy
+  requireThat(arg===policy && enabled===policy
     && process.execArgv.length===0 && !process.env.NODE_OPTIONS && !process.env.NODE_EXTRA_CA_CERTS
     && !process.env.NODE_USE_SYSTEM_CA && !process.env.NODE_USE_ENV_PROXY && !process.env.SSLKEYLOGFILE,'disabled');
   ledger.capacity({x,record,policy});
   }catch(e){ledger.close();throw e;}
   const credential=()=>{
-    const file=x.compatible?cfg.credential_file:process.env.CLADE_A6_PROJECT_KEY_FILE;
-    requireThat(typeof file==='string' && path.isAbsolute(file),'invalid_identity_file');
-    for(const root of [dir,path.dirname(cfg.ledger),cfg.account.witness,path.resolve(__dirname,'../..')]){
-      const relative=path.relative(fs.realpathSync(root),fs.realpathSync(file));
-      requireThat(path.isAbsolute(relative)||relative.startsWith('..'+path.sep),'invalid_identity_file');
-    }
-    const key=read(file,512).toString('ascii').trim();
+    const file=delivery?process.env.CLADE_DELIVERY_PROJECT_KEY_FILE:x.compatible?cfg.credential_file:process.env.CLADE_A6_PROJECT_KEY_FILE;
+    const key=privateFile(file,[dir,path.dirname(cfg.ledger),cfg.account.witness],512).toString('ascii').trim();
     requireThat((x.compatible?/^[A-Za-z0-9_.~+\/-]{16,512}$/.test(key)&&!key.startsWith('sk-proj-'):/^sk-proj-[a-zA-Z0-9_-]{32,}$/.test(key)) && sha(key)===x.identity,'wrong_project_identity');
     return key;
   };
-  const options={contract,dir,policy,ledger,credential};
+  const options={contract,dir,policy,ledger,credential,delivery};
   const server=serve(options,x.port,()=>console.error('request refused; consult ledger'));
   server.on('listening',()=>console.log(JSON.stringify({listening:x.port,policy})));
   server.on('error',()=>{console.error('gateway unavailable');process.exitCode=2;});

@@ -178,7 +178,7 @@ impl Context<'_, '_> {
                                 && fact["call_id"] == sent["call_id"]
                                 && fact["body_sha256"] == sent["body_sha256"]
                                 && fact["source"]
-                                    == b["scope"]["model_permit"]["experiment"]
+                                    == agent::v2::experiment::binding(&b["scope"]["model_permit"])
                                         .get("source")
                                         .cloned()
                                         .unwrap_or(json!("synthetic"))
@@ -484,7 +484,7 @@ impl Context<'_, '_> {
                 && permit["receipt_key"] == hash(secret.as_bytes())
                 && secret.len() >= 32
                 && self.now()? < decode(permit["expires_ms"].clone())?
-                && (permit["experiment"].is_object() || permit["fee_micros"] == 0)
+                && (agent::v2::experiment::metered(permit) || permit["fee_micros"] == 0)
                 && (permit["origin"] != "live"
                     || std::env::var("CLADE_LIVE_MODEL_IMAGE").ok().as_deref()
                         == permit["model_image"].as_str()),
@@ -557,7 +557,7 @@ impl Context<'_, '_> {
             // a zero-price pool or start a new balance by changing the Fence.
             let proxy =
                 key(&agent::v2::experiment::binding(&l.scope()["model_permit"])["proxy_key"])?;
-            ensure(self.tx.query_opt("SELECT FROM clade.context_requests WHERE workspace=$1 AND digest<>$2 AND result->>'kind'='leased' AND COALESCE(result#>>'{model_permit,offline,proxy_key}',result#>>'{model_permit,experiment,proxy_key}')=$3 LIMIT 1",&[&ws,&l.hash,&proxy])?.is_none(),"model_permit_used")?;
+            ensure(self.tx.query_opt("SELECT FROM clade.context_requests WHERE workspace=$1 AND digest<>$2 AND result->>'kind'='leased' AND COALESCE(result#>>'{model_permit,offline,proxy_key}',result#>>'{model_permit,experiment,proxy_key}',result#>>'{model_permit,delivery,proxy_key}')=$3 LIMIT 1",&[&ws,&l.hash,&proxy])?.is_none(),"model_permit_used")?;
         }
         let grants=self.tx.query("SELECT digest FROM clade.work_orders WHERE workspace=$1 AND work_order=$2 AND action='develop'",&[&ws,&l.fence.run.as_str()])?;
         for row in grants {
@@ -867,7 +867,7 @@ impl Context<'_, '_> {
             payload["patch"] = json!(diff_text);
             if v2 {
                 codex::fill(&mut payload, scope, &state, files, &inputs, usage)?;
-                let reread = scope["model_permit"]["experiment"].is_object()
+                let reread = agent::v2::experiment::metered(&scope["model_permit"])
                     && diagnostic["reason"] != "pass"
                     && needs_read(&payload);
                 let future = if review["page"].is_number() {
@@ -919,7 +919,7 @@ impl Context<'_, '_> {
                 event["issued"] = payload["issued"].clone();
                 event["reserved"] =
                     json!({"input":agent::v2::INPUT,"output":agent::v2::OUTPUT,"fee_micros":0});
-                if scope["model_permit"]["experiment"].is_object() {
+                if agent::v2::experiment::metered(&scope["model_permit"]) {
                     let p = agent::v2::experiment::Policy::parse(&scope["model_permit"])
                         .map_err(invalid)?;
                     event["reserved"] = json!({"input":p.input,"output":p.output,"fee_micros":p.hold().map_err(invalid)?,"source":p.source});

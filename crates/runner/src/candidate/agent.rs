@@ -249,14 +249,14 @@ impl Session<'_> {
             || std::env::var("CLADE_MODEL_PERMIT").as_deref() != Ok(&id)
             || permit["origin"] != grant["origin"]
             || permit["model_image"] != plan.model_image
-            || (permit.get("experiment").is_none()
+            || (!v2::experiment::metered(permit)
                 && (permit["outbound"] != false || permit["fee_micros"] != 0))
-            || (permit.get("experiment").is_some()
+            || (v2::experiment::metered(permit)
                 && (v2::experiment::Policy::parse(permit).is_err()
                     || plan.model_image != v2::IMAGE))
             || (!codex && permit["adapter"] != agent::PROTOCOL)
             || (codex
-                && permit.get("experiment").is_none()
+                && !v2::experiment::metered(permit)
                 && (permit["offline"]["profile"]
                     != v2::contract(permit["offline"]["profile"]["handoff"] == true)
                     || permit["origin"] != "fixture"

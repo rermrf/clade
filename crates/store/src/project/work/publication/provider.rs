@@ -26,14 +26,18 @@ impl Binding {
             &self.pr_key,
         ];
         require(
-            self.repository_id == id
+            self.valid_live()
+                && self.delivery.as_ref().is_none_or(|d| d.valid(self, &keys))
+                && self.repository_id == id
                 && id > 0
                 && self.merge_actor.is_some() == self.merge_proof.is_some()
                 && self.merge_actor.is_none_or(|id| {
                     id > 0 && ![self.author_id, self.reviewer_id, self.check_app].contains(&id)
                 })
                 && self.merge_proof.as_ref().is_none_or(|key| {
-                    self.gateway == "loopback" && sha256(key) && !keys.contains(&key)
+                    (self.gateway == "loopback" || self.delivery.is_some())
+                        && sha256(key)
+                        && !keys.contains(&key)
                 })
                 && self.installation > 0
                 && self.reviewer_id != self.author_id
@@ -92,11 +96,14 @@ impl<'a> Endpoint<'a> {
             });
         }
         let p = policy.hosted()?;
+        // A read-only recovery also checks the original transport binding.
+        // There is no implicit upgrade of an old installation to v2.
+        p.validate(p.repository_id)?;
+        require(p.same_domain(origin), "invalid_origin")?;
         let address = if p.local_port > 0 {
             require(*origin == "fixture", "invalid_origin")?;
             format!("http://127.0.0.1:{}", p.local_port)
         } else {
-            require(*origin == "lab", "invalid_origin")?;
             format!("https://{}", p.gateway)
         };
         let base = format!(
@@ -120,7 +127,51 @@ impl<'a> Endpoint<'a> {
             agent,
         })
     }
-    fn call(&self, op: Op, path: &str, write: Option<(&str, &str, Value)>) -> Result<Value> {
+    // Fetch by the expected build key, never by a URL returned in a proof.
+    // Keep large binaries out of JSON, PostgreSQL and approval cards.
+    pub(super) fn artifact_hash(&self, key: &str) -> Result<String> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        require(sha256(key), "wrong_build")?;
+        let mut response = self
+            .agent
+            .get(format!("{}/artifacts/{key}", self.base))
+            .header(
+                "Authorization",
+                format!(
+                    "Bearer {}",
+                    credential("READ", self.policy.credential("READ")?)?
+                ),
+            )
+            .call()
+            .map_err(|_| invalid("artifact_unavailable"))?;
+        require(
+            response.status().as_u16() == 200 && !response.headers().contains_key("content-range"),
+            "artifact_unavailable",
+        )?;
+        let mut input = response.body_mut().as_reader().take(64 * 1024 * 1024 + 1);
+        let mut hash = Sha256::new();
+        let mut buf = [0_u8; 32768];
+        let mut total = 0;
+        loop {
+            let n = input
+                .read(&mut buf)
+                .map_err(|_| invalid("artifact_unavailable"))?;
+            if n == 0 {
+                break;
+            }
+            total += n;
+            hash.update(&buf[..n]);
+        }
+        require((1..=64 * 1024 * 1024).contains(&total), "artifact_size")?;
+        Ok(clade_engine::project::candidate::hex(&hash.finalize()))
+    }
+    pub(super) fn call(
+        &self,
+        op: Op,
+        path: &str,
+        write: Option<(&str, &str, Value)>,
+    ) -> Result<Value> {
         let mut url = format!("{}{path}", self.base);
         if matches!(self.policy, Route::Local(_)) {
             require(
@@ -140,8 +191,22 @@ impl<'a> Endpoint<'a> {
             };
         }
         let status = if write.is_some() { 201 } else { 200 };
+        let slow: Agent;
+        let agent = if path.starts_with("/delivery/") {
+            slow = Agent::config_builder()
+                .proxy(None)
+                .max_redirects(0)
+                .max_idle_connections(0)
+                .timeout_global(Some(Duration::from_secs(120)))
+                .build()
+                .into();
+            &slow
+        } else {
+            &self.agent
+        };
         let mut response = if let Some((role, expected, body)) = write {
-            self.agent
+            self.enable_write()?;
+            agent
                 .post(&url)
                 .header(
                     "Authorization",
@@ -149,7 +214,7 @@ impl<'a> Endpoint<'a> {
                 )
                 .send_json(body)
         } else {
-            self.agent
+            agent
                 .get(&url)
                 .header(
                     "Authorization",
@@ -188,7 +253,22 @@ impl<'a> Endpoint<'a> {
         )?;
         Ok(reply)
     }
+    // The immutable installation and origin are pinned on reads too. Only
+    // new effects require the operator's current write enablement.
+    pub(super) fn enable_write(&self) -> Result<()> {
+        if matches!(self.policy, Route::Hosted(b) if b.live.is_some()) {
+            require(
+                std::env::var("CLADE_PUBLICATION_LIVE_BINDING")
+                    .ok()
+                    .as_deref()
+                    == Some(self.policy.hash()?.as_str()),
+                "publication_disabled",
+            )?;
+        }
+        Ok(())
+    }
     pub(super) fn preflight(&self, op: Op) -> Result<()> {
+        self.enable_write()?;
         let (role, key) = self.role(op)?;
         credential(role, key)?;
         credential("READ", self.policy.credential("READ")?)?;

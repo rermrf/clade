@@ -158,7 +158,10 @@ impl Store {
             _ => return Ok(()),
         };
         if vote["decision"]["action"] != "approve"
-            || !matches!(vote["action"].as_str(), Some("merge" | "submit_pr"))
+            || !matches!(
+                vote["action"].as_str(),
+                Some("merge" | "submit_pr" | "promote" | "rollback")
+            )
         {
             return Ok(());
         }

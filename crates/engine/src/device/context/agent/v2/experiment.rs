@@ -1,4 +1,4 @@
-//! Separate permit domain for the A6 local-only, one-order experiment.
+//! Purpose-separated permits. Existing A6 bytes and offline profiles are stable.
 //! Bytes in the existing device budget are never billed as provider tokens.
 use super::*;
 use crate::delivery::sha256;
@@ -77,7 +77,33 @@ impl Compatible {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Authority {
+    pub b1: String,
+    pub b2: String,
+    pub attestor: String,
+    pub verifier: String,
+}
+impl Authority {
+    pub fn distinct(&self, reviewer: &str) -> bool {
+        let keys = [
+            self.b1.as_str(),
+            self.b2.as_str(),
+            self.attestor.as_str(),
+            self.verifier.as_str(),
+            reviewer,
+        ];
+        keys.iter()
+            .enumerate()
+            .all(|(i, k)| sha256(k) && !keys[..i].contains(k))
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority: Option<Authority>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatible: Option<Compatible>,
     pub schema: u8,
@@ -136,7 +162,7 @@ pub fn suite_ran(log: &[u8], cold: bool) -> bool {
     count("test public_rules ... ok") == 1 && count("test a6_hidden ... ok") == usize::from(cold)
 }
 pub fn profile(p: &Value) -> Value {
-    let Some(x) = p.get("experiment") else {
+    let Some(x) = p.get("delivery").or_else(|| p.get("experiment")) else {
         return p["offline"]["profile"].clone();
     };
     let mut client = contract(false);
@@ -149,14 +175,27 @@ pub fn profile(p: &Value) -> Value {
     client["price"] = x["price"]["version"].clone();
     client["max_fee_micros"] = x["total"].clone();
     client["tier"] = x["tier"].clone();
-    client["proxy"] = json!("experiment/v1");
+    if let Some(policy) = p.get("delivery") {
+        client["purpose"] = json!("delivery");
+        client["task"] = policy["task"].clone();
+        client["proxy"] = json!("delivery/v1");
+    } else {
+        client["proxy"] = json!("experiment/v1");
+    }
     client
 }
+pub fn metered(p: &Value) -> bool {
+    p.get("delivery").is_some() || p.get("experiment").is_some()
+}
 pub fn binding(p: &Value) -> &Value {
-    p.get("experiment").unwrap_or(&p["offline"])
+    p.get("delivery")
+        .or_else(|| p.get("experiment"))
+        .unwrap_or(&p["offline"])
 }
 pub fn domain(p: &Value) -> &'static str {
-    if p.get("experiment").is_some() {
+    if p.get("delivery").is_some() {
+        "codex_delivery"
+    } else if p.get("experiment").is_some() {
         DOMAIN
     } else if p["adapter"] == PROTOCOL {
         "codex_permit"
@@ -187,8 +226,29 @@ impl Policy {
     }
     pub fn parse(p: &Value) -> Result<Self> {
         let x: Self =
-            serde_json::from_value(p["experiment"].clone()).map_err(|_| "invalid_experiment")?;
+            serde_json::from_value(binding(p).clone()).map_err(|_| "invalid_experiment")?;
         let live = x.source == "real";
+        let delivery = p.get("delivery").is_some();
+        if binding(p) != &json!(x)
+            || delivery == p.get("experiment").is_some()
+            || if delivery {
+                !live
+                    || x.purpose != "delivery"
+                    || x.compatible.is_some()
+                    || p["processors"] != x.suite
+                    || !x.task.as_deref().is_some_and(|t| {
+                        !t.trim().is_empty() && t.len() <= 1024 && !t.contains('\0')
+                    })
+                    || !x
+                        .authority
+                        .as_ref()
+                        .is_some_and(|k| k.distinct(x.reviewer.as_deref().unwrap_or_default()))
+            } else {
+                x.purpose != "experiment" || x.task.is_some() || x.authority.is_some()
+            }
+        {
+            return Err("invalid_purpose");
+        }
         let safe = |s: &str| {
             !s.is_empty()
                 && s.len() <= 128
@@ -225,7 +285,6 @@ impl Policy {
             || p["region"] != x.region
             || p["retention"] != x.retention
             || p["fee_micros"] != if live { x.total } else { 0 }
-            || x.purpose != "experiment"
             || x.tier != "default"
             || x.client != client_hash()
             || !sha256(&x.suite)

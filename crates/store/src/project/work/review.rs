@@ -122,6 +122,22 @@ impl Context<'_, '_> {
             } else {
                 expected
             }
+        } else if b["post_merge"].is_object() {
+            self.renewal_bundle(
+                &decode(b["order"].clone())?,
+                b["publication"].as_str().ok_or(Error::CorruptData)?,
+                &b["post_merge"],
+                c.serial,
+                start,
+            )?
+        } else if b["shipment"].is_object() {
+            self.shipment_bundle(
+                &decode(b["order"].clone())?,
+                b["publication"].as_str().ok_or(Error::CorruptData)?,
+                c.action,
+                c.serial,
+                start,
+            )?
         } else if let Some(reference) = b["publication"].as_str() {
             self.publication_bundle(
                 &decode(b["order"].clone())?,
@@ -318,10 +334,10 @@ impl Context<'_, '_> {
             }
         }
         let rows=self.tx.query("WITH visible AS (
-                SELECT DISTINCT ON(work_order,action) work_order,action,bundle ? 'restricted' AS restricted,bundle ? 'confirmed_ref' AS pr_only FROM clade.work_orders
+                SELECT DISTINCT ON(work_order,action) work_order,action,bundle ? 'restricted' AS restricted,bundle ? 'confirmed_ref' AS pr_only,bundle ? 'post_merge' AS renewal FROM clade.work_orders
                 WHERE workspace=$1 AND work_order>$2 AND (repo_id,action) IN
                   (SELECT * FROM unnest($3::text[], $4::text[])) ORDER BY work_order,action,serial DESC)
-            SELECT work_order,action,restricted,pr_only FROM visible JOIN
+            SELECT work_order,action,restricted,pr_only,renewal FROM visible JOIN
               (SELECT DISTINCT work_order FROM visible ORDER BY work_order LIMIT 51) page USING(work_order)
             ORDER BY work_order,action",&[&ws,&after.as_ref().map_or("",RunId::as_str),&repos,&actions])?;
         let mut cards = Vec::new();
@@ -342,6 +358,9 @@ impl Context<'_, '_> {
             }
             if row.get::<_, bool>(3) {
                 entry["confirmed_ref"] = json!(true);
+            }
+            if row.get::<_, bool>(4) {
+                entry["post_merge"] = json!(true);
             }
             cards.push(entry);
         }
@@ -531,7 +550,7 @@ impl Context<'_, '_> {
 
 impl Context<'_, '_> {
     pub(super) fn unused_trial(&mut self, b: &Value) -> Result<()> {
-        if b["action"] == "merge" && b["publication"].is_string() {
+        if b["action"] == "merge" && b["publication"].is_string() && !b["post_merge"].is_object() {
             return self.open_slot(b);
         }
         let key = b["target_key"].as_str().ok_or(Error::CorruptData)?;

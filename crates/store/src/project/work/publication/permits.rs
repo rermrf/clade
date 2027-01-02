@@ -2,6 +2,7 @@
 //! already hold the workspace row. Lock the link before its series. The last
 //! event version is the projection CAS, with no separate mutable status cache.
 use super::*;
+mod dispatch;
 #[cfg(feature = "delivery-lab")]
 pub(super) mod driver;
 use clade_engine::project::MergeKey;

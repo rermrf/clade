@@ -4,6 +4,16 @@ use super::*;
 use crate::model::Content;
 use clade_engine::{RepositoryId, project::canonical};
 
+fn require_all_paths(v: &Value, paths: &[String]) -> Result<()> {
+    if !decode::<Vec<String>>(v.clone())?
+        .iter()
+        .all(|p| paths.contains(p))
+    {
+        return refuse("source_denied");
+    }
+    Ok(())
+}
+
 fn rules(scope: &Value) -> Result<String> {
     let v = json!({"base":scope["base"],"rules":scope["rules"],"writes":scope["writes"],
         "allowed_reads":scope["allowed_reads"],"data_policy":scope["data_policy"]});
@@ -262,12 +272,34 @@ impl Context<'_, '_> {
             Selection::Appendix { run } => {
                 // A legacy appendix has no verified v2 observations. Only
                 // expose its historical locator, never the inferred fields.
-                let row=self.tx.query_opt("SELECT appendix FROM clade.as_built a JOIN clade.delivery_receipts r USING(workspace,intent)
+                let mut notes = Vec::new();
+                for path in paths {
+                    for a in self.shipment_notes(repo, path, Some(run.as_str()))? {
+                        if !notes.contains(&a) {
+                            notes.push(a);
+                        }
+                    }
+                }
+                let legacy=self.tx.query_opt("SELECT appendix FROM clade.as_built a JOIN clade.delivery_receipts r USING(workspace,intent)
                     WHERE workspace=$1 AND a.run=$2 AND r.accepted AND appendix#>>'{manifest,repository}'=$3 AND appendix->>'path'=ANY($4)",
-                    &[&self.workspace.as_str(),&run.as_str(),&repo.as_str(),&paths])?.ok_or_else(||invalid("invalid_source"))?;
-                let a: Value = row.get(0);
-                let text=json!({"legacy":true,"run":run,"path":a["path"],"commit":a["commit"],"stage":a["stage"],"artifact":a["artifact"]}).to_string();
-                (json!({"class":"historical"}), 0, text)
+                    &[&self.workspace.as_str(),&run.as_str(),&repo.as_str(),&paths])?;
+                if notes.len() == 1 && legacy.is_none() {
+                    let a = &notes[0];
+                    require_all_paths(&a["paths"], paths)?;
+                    let content = json!({"stage":a["stage"],"commit":a["commit"],"artifact":a["operation"]["artifact"],"observed":a["results"]});
+                    (
+                        json!({"class":"informative","appendix":digest_version("as_built",a,2).map_err(invalid)?}),
+                        0,
+                        content.to_string(),
+                    )
+                } else {
+                    if !notes.is_empty() {
+                        return refuse("ambiguous_source");
+                    }
+                    let a: Value = legacy.ok_or_else(|| invalid("invalid_source"))?.get(0);
+                    let text=json!({"legacy":true,"run":run,"path":a["path"],"commit":a["commit"],"stage":a["stage"],"artifact":a["artifact"]}).to_string();
+                    (json!({"class":"historical"}), 0, text)
+                }
             }
         };
         reference["source"] = json!(source);

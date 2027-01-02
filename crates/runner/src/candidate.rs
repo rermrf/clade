@@ -361,6 +361,10 @@ impl Client {
                     .min(30000),
             );
         let mut negotiated = self.clone();
+        negotiated.metered = self.agent
+            && clade_engine::device::context::agent::v2::experiment::metered(
+                &grant["model_permit"],
+            );
         negotiated.experiment = self.agent && grant["model_permit"]["experiment"].is_object();
         let mut session = Session {
             client: &negotiated,

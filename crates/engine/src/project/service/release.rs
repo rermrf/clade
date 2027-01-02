@@ -272,6 +272,18 @@ impl Operation {
         pointer: &str,
         source: &Source,
     ) -> Validation {
+        self.authorize_attempt(plan, changes, pointer, source, None)
+    }
+    /// Only a failed, independently identified stage operation may have
+    /// installed this same delivery. The caller checks its terminal receipt.
+    pub fn authorize_attempt(
+        &self,
+        plan: &Preview,
+        changes: &BTreeMap<String, String>,
+        pointer: &str,
+        source: &Source,
+        failed: Option<&str>,
+    ) -> Validation {
         let a = &plan.artifact;
         ensure(
             self.previous == pointer
@@ -286,7 +298,20 @@ impl Operation {
                 && self.delivery_id == source.delivery
                 && self.policy_digest == source.policy
                 && self.delivery_id != "empty"
-                && self.delivery_id != self.previous
+                && match failed {
+                    None => self.delivery_id != self.previous,
+                    Some(id) => {
+                        self.action == Action::Stage
+                            && sha256(id)
+                            && id != self.intent
+                            && self.delivery_id == self.previous
+                            && plan.state_ref
+                                == digest(
+                                    "installed_state",
+                                    &(&self.environment, &self.target_id, id),
+                                )?
+                    }
+                }
                 && source.artifact == *a
                 && self.input_evidence_refs == [a.evidence.clone(), plan.inspect(changes)?]
                 && (self.action == Action::Stage

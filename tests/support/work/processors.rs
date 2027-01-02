@@ -48,6 +48,9 @@ fn agent_mode() -> bool {
 fn stops() -> bool {
     std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("stops")
 }
+fn service_contracts() -> bool {
+    handoff() && std::env::var("CLADE_G5_CONTRACT").as_deref() == Ok("yes")
+}
 fn handoff() -> bool {
     std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("handoff")
 }
@@ -69,7 +72,9 @@ impl Config {
         let test = &self.suite.test;
         let verifier = self.suite.verify.component();
         let rule = json!({"check":test.component(),"inputs":["code"],"expected":{"kind":"exit","value":0},"matcher_ref":"equal_v1","result_schema_ref":"exit_v1","verifier_policy_ref":"protected","log_policy":"retained","timeout_ms":self.suite.test_ms()});
-        let stages = if agent_mode() && !handoff() {
+        let stages = if service_contracts() {
+            json!(["build", "candidate", "pr", "promote", "rollback", "stage"])
+        } else if agent_mode() && !handoff() {
             json!(["candidate"])
         } else {
             json!(["candidate", "pr"])
@@ -77,14 +82,22 @@ impl Config {
         if live() {
             r["origin"] = json!("live")
         }
-        let handlers=stages.as_array().unwrap().iter().map(|stage|json!({"stage":stage,"id":verifier.id,"version":2,"digest":verifier.digest,"parameter_schema":"fixed_v2","params":[]})).collect::<Vec<_>>();
+        let handlers = stages.as_array().unwrap().iter().map(|stage| {
+            let role = if stage == "build" { self.suite.build.component() } else { verifier.clone() };
+            json!({"stage":stage,"id":role.id,"version":role.version,"digest":role.digest,"parameter_schema":"fixed_v2","params":[]})
+        }).collect::<Vec<_>>();
         r["body"]["verifier_digest"] = json!(verifier.digest);
         r["body"]["checks"] = json!([{"stages":stages,"rule":rule}]);
         let cap = &mut r["body"]["allowed"];
         cap["toolchain"] = json!({"image_digest":test.image_digest,"tools":self.suite.components(),"lock_inputs":self.locks,"processors":self.suite});
         cap["required_checks"] = json!([test.id]);
         cap["handlers"] = json!(handlers);
-        cap["environments"] = json!([]);
+        cap["environments"] = if service_contracts() {
+            json!([{"logical":"preview","controlled_target":"isolated-preview","handler_ref":verifier},
+                   {"logical":"release","controlled_target":"isolated-release","handler_ref":verifier}])
+        } else {
+            json!([])
+        };
         cap["read_rules"] = json!(self.read);
         cap["write_rules"]=json!(self.writes.iter().map(|p|json!({"path":p,"ops":[if p=="src/normalize.rs" || p=="src/banner.rs" || p=="src/doctor.rs" || p==PATHS[1] || p==RUST_PATHS[1] {"add"}else{"modify"}]})).collect::<Vec<_>>());
         cap["budgets"] = json!({"attempts":2,"seconds":120,"files":8,"bytes":262144});
@@ -686,7 +699,7 @@ fn exercise(name: &'static str) {
     } else {
         None
     };
-    let contracts = std::env::var("CLADE_G5_CONTRACT").as_deref() == Ok("yes");
+    let contracts = service_contracts();
     let mut proof = None;
     if agent_mode() {
         lab.drive_agent(
@@ -1233,6 +1246,28 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) ->
         println!("PASS: G3 Local independent receipts, zero hosted bindings and writes");
         if !codex() && plan.base.value.as_str() != AUDIT {
             let mut mapped = binding.clone();
+            if service_contracts() {
+                // Local preflight has no writer credentials. Register only the
+                // distinct fingerprints needed to freeze the future mapping.
+                mapped["merge_actor"] = json!(706);
+                mapped["merge_proof"] = json!(hash(b"future_merge_proof"));
+                mapped["delivery"] = json!({"version":2, "release":"isolated-release"});
+                for role in [
+                    "merge_key",
+                    "post_merge_key",
+                    "hook",
+                    "build_key",
+                    "build_proof",
+                    "stage_key",
+                    "stage_proof",
+                    "promote_key",
+                    "promote_proof",
+                    "rollback_key",
+                    "rollback_proof",
+                ] {
+                    mapped["delivery"][role] = json!(hash(role.as_bytes()));
+                }
+            }
             mapped["source_ref"] = if handoff() {
                 json!(plan.snapshot.as_ref().unwrap().source_ref)
             } else {
@@ -1252,6 +1287,19 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) ->
                     secret.as_str().unwrap(),
                 );
             }
+            if service_contracts() {
+                let mut wrong = lab.command(CLI);
+                wrong.env(
+                    "CLADE_PUBLICATION_REVIEW_PROOF",
+                    keys["REVIEW_PROOF"].as_str().unwrap(),
+                );
+                wrong.env(
+                    "CLADE_PUBLICATION_VERIFY_PROOF",
+                    "unregistered-verifier-xxxxxxxxxxxxxxxx",
+                );
+                lab.invoke_command(wrong,&["apply","-"],Some(json!({"schema":"clade.project.v2","workspace":"library","request_id":"bad-root","op":"publish.request","base_rev":0,"payload":{"order":"work-1","reference":reference}})),Some("wrong_service"));
+                assert_eq!(lab.count("publication_intents"), 3);
+            }
             lab.invoke_command(sender,&["apply","-"],Some(json!({"schema":"clade.project.v2","workspace":"library","request_id":"mapped","op":"publish.request","base_rev":0,"payload":{"order":"work-1","reference":reference}})),if handoff(){None}else{Some("source_mismatch")});
             if handoff() {
                 let card: Value = database
@@ -1261,6 +1309,16 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) ->
                     )
                     .unwrap()
                     .get(0);
+                if service_contracts() {
+                    assert_eq!(
+                        card["disclosure"]["binding"],
+                        clade_engine::project::digest("publication_binding", &mapped).unwrap()
+                    );
+                    assert_eq!(card["disclosure"]["source"], mapped["source_ref"]);
+                    println!(
+                        "PASS: Local to delivery v2, frozen six stages, wrong proof key rejected, exact source and binding"
+                    );
+                }
                 assert_eq!(card["disclosure"]["head"], commit["head"]);
                 assert_eq!(card["disclosure"]["files"].as_array().unwrap().len(), 2);
                 assert_eq!(card["development_digest"], ticket.grant);

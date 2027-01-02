@@ -87,8 +87,8 @@ async function layout(p,name) {
 }
 
 async function main() {
-  assert.equal(run(['migrate']).storage_version,13);
-  assert.equal(run(['migrate']).storage_version,13);
+  assert.equal(run(['migrate']).storage_version,14);
+  assert.equal(run(['migrate']).storage_version,14);
   run(['approve','PLAN-9'],undefined,'usage');
   const service=spawn(cli,['serve'],{stdio:['ignore','ignore','pipe'],windowsHide:true});
   let browser;

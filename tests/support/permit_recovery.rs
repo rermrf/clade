@@ -74,6 +74,12 @@ fn legacy_conflicts() {
         if version == 11 {
             assert_eq!(before, expected);
         }
+        c.batch_execute("ALTER TABLE clade.installation ADD CONSTRAINT stop_v14 CHECK(version<14)")
+            .unwrap();
+        migrate(false);
+        assert!(c.query_one("SELECT version=$1 AND to_regclass('clade.shipments') IS NULL FROM clade.installation",&[&version]).unwrap().get::<_,bool>(0));
+        c.batch_execute("ALTER TABLE clade.installation DROP CONSTRAINT stop_v14")
+            .unwrap();
         migrate(true);
         migrate(true);
         assert_eq!(expected, history(&mut c));
@@ -82,7 +88,7 @@ fn legacy_conflicts() {
             println!("PASS: {name} quarantined");
             continue;
         }
-        assert!(c.query_one("SELECT version=13 AND legacy AND state='possibly_sent' AND generation=1 AND frozen=$1 AND revoked=$1 AND expires_ms<clade.now_ms() FROM clade.installation CROSS JOIN clade.permit_status",&[&(version==12)]).unwrap().get::<_,bool>(0));
+        assert!(c.query_one("SELECT version=14 AND legacy AND state='possibly_sent' AND generation=1 AND frozen=$1 AND revoked=$1 AND expires_ms<clade.now_ms() FROM clade.installation CROSS JOIN clade.permit_status",&[&(version==12)]).unwrap().get::<_,bool>(0));
         for sql in [
             "INSERT INTO clade.merge_permits SELECT * FROM clade.merge_permits",
             "DELETE FROM clade.merge_permits",
@@ -93,7 +99,7 @@ fn legacy_conflicts() {
             assert!(c.batch_execute(sql).is_err());
         }
         println!(
-            "PASS: v{version} -> 13 rollback, reentry, immutable consumed history and uncertain gate"
+            "PASS: v{version} -> 14 rollback, reentry, immutable consumed history and uncertain gate"
         );
     }
 }

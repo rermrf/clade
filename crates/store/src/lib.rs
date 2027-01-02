@@ -91,7 +91,7 @@ enum Write {
     Work(EventId),
 }
 
-const STORAGE_VERSION: i32 = 13;
+const STORAGE_VERSION: i32 = 14;
 pub use project::work::baselines::Command as BaselineCommand;
 pub use project::work::publication::Command as PublicationCommand;
 
@@ -265,6 +265,9 @@ impl Store {
         }
         if storage < 13 {
             tx.batch_execute(include_str!("../migrations/013.sql"))?;
+        }
+        if storage < 14 {
+            tx.batch_execute(include_str!("../migrations/014.sql"))?;
         }
         check_installation(&mut tx, self.simulation, false)?;
         tx.commit()?;

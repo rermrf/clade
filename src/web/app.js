@@ -223,6 +223,7 @@ const purposes = {
   merge:'合并 PR', promote:'提升至隔离发布目标', rollback:'回退至直接前驱'
 };
 function workLabel(action,target,bundle) {
+  if(bundle?.post_merge)return '复核已合并提交（不再合并）';
   if(bundle?.restricted)return '仅续签已封存候选的取证';
   if(bundle?.confirmed_ref)return '仅创建 PR（不推送、不合并）';
   return purposes[action] + (action==='merge' && target ? ' #'+target.pr : '');
@@ -332,6 +333,12 @@ async function openWork(key) {
   if (b.publication) {
     cells.push(['托管仓库',b.destination.owner+'/'+b.destination.repo],['封存摘要',b.publication],['目标分支','main']);
     if (b.proposal) cells.push(['提案摘要',t.proposal],['检查 ID',String(b.evidence.check.id)],['复核 ID',String(b.evidence.review.id)]);
+    if (b.post_merge) cells.push(['已合并提交',b.post_merge.commit.value],['独立复验',b.post_merge.invocation],['原许可签署',b.post_merge.original]);
+    if (b.shipment) {
+      const op=b.shipment.operation;
+      cells.push(['合并提交',op.m.value],['构建键',op.k],['来源附录',op.source_appendix_ref],['冻结验收',op.spec_ref],
+        ['预期前态',op.previous],['操作意图',op.intent],['实装检查',b.shipment.spec.body.criteria.filter(x=>x.required&&x.stages.includes(op.action)).map(x=>x.id).join('、')]);
+    }
     if (b.merge_slot) cells.push(['申请许可代次',String(b.merge_slot.generation)],['前驱许可',b.merge_slot.predecessor||'首代']);
     if (c.permit) {
       const p=c.permit;

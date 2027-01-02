@@ -1,6 +1,6 @@
 # 实施计划 · M5.5 通用化与真实研发闭环
 
-2027-01-02 · 依据[规格 spec/3](spec.md)、[原调研](research.md)、[原证据](evidence.md)、[专项审计](../clade-m5-5-compatibility/research.md)、[Codex 审计](../clade-codex-autonomy/research.md)、[总计划](../clade/plan.md)、[RFC §5–8](../../Clade-Rust-RFC.md)。原设计起点 `7cf57a2`、v5。补强起点 `62ca0ce`、v11。**.1–.6 已按原范围完成。[G1](#g1-b0) 已完成。[G2](#g2-final) 已完成，[G3](#g3-b0) 已完成，[G4](#g4-record) 已完成，[G5](#g5-record) 已完成（隔离契约），[G5.5](#g55-b0) 离线 A1–A5 已完成，整体待验证（[A6 工程联调通过，真实实验未启动](#g55-live)），.7 与 M6 暂缓。** 本文是唯一权威实施计划。G1、G2、G3 和 G5.5 各自的双引擎授权已用毕。
+2027-01-02 · 依据[规格 spec/3](spec.md)、[原调研](research.md)、[原证据](evidence.md)、[专项审计](../clade-m5-5-compatibility/research.md)、[Codex 审计](../clade-codex-autonomy/research.md)、[总计划](../clade/plan.md)、[RFC §5–8](../../Clade-Rust-RFC.md)。原设计起点 `7cf57a2`、v5。补强起点 `62ca0ce`、v11。**.1–.6 已按原范围完成。[G1](#g1-b0) 已完成。[G2](#g2-final) 已完成，[G3](#g3-b0) 已完成，[G4](#g4-record) 已完成，[G5](#g5-record) 已完成（隔离契约），[G5.5](#g55-b0) 离线 A1–A5 已完成，整体待验证（[A6 工程联调通过，真实实验未启动](#g55-live)），[.7](#s7-record) 已完成（通用交付与隔离验收）。M6 暂缓。** 本文是唯一权威实施计划。G1、G2、G3 和 G5.5 各自的双引擎授权已用毕。
 
 ## 1. 依赖、状态与最小起点
 
@@ -20,7 +20,7 @@
 | [M5.5.G4](#g4) | 许可代次与过期恢复 | .6（可独立） | R2、R6、R11、R16、R21 | A1–A4 | [已完成](#g4-record)（v13） |
 | [M5.5.G5](#g5) | 服务契约、推理证据与隔离验证 | G3、G4 | R10–R12、R21–R24 | A1–A5 | [已完成](#g5-record)（隔离契约） |
 | [M5.5.G5.5](#g55) | 真实 Codex 适配与非目标自主实验 | G5，A6 另需实验专用 B1/B2 | R7–R9、R16、R23–R27 | A1–A5 离线，A6 真实 | 待验证（[离线已完成](#g55-b0)，[A6 待验证](#g55-live)） |
-| [M5.5.7](#s7) | 实现服务接入、交付消费与附录 | G1–G5、G5.5-A1–A5、另行授权 | R1、R6、R11–R14、R21–R23 | A1–A4 | 待办（暂缓） |
+| [M5.5.7](#s7) | 实现服务接入、交付消费与附录 | G1–G5、G5.5-A1–A5、另行授权 | R1、R6、R11–R14、R21–R23 | A1–A4 | [已完成](#s7-record) |
 | [M5.5.8](#s8) | Clade 自举 doctor，独立判定 L0/L1/L2 | .7，A2 前另须 G5.5-A6，分级资源见 B1–B6 | R6、R8–R16、R23–R27 | A1–A4、D1–D5 | 待办 |
 
 <a id="runbook"></a>
@@ -405,7 +405,7 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M5
 
 ## M5.5.7 · 通用可信交付与 As-built 回写
 
-**目标**　从合并门推进到制品、预发布、独立提升与回退，在下次任务复用经授权的事实。**非目标**　不用真实生产、无回退保证的资源或预制 doctor 实现，不做 M6。**暂缓**。G1–G5（含 G3-A2 正式 B0 和 A5）、[G5.5 离线 A1–A5](#g55) 全部通过并另获启动授权才进入。无需 G5.5-A6 或推理费用授权。遵循[规格 §11.4–5](spec.md#g4)及[§12.1](spec.md#inference-contract)，依据[规格 §3.6–3.7、§6–7](spec.md#delivery)、E14–E20、C08–C12。
+**目标**　从合并门推进到制品、预发布、独立提升与回退，在下次任务复用经授权的事实。**非目标**　不用真实生产、无回退保证的资源或预制 doctor 实现，不做 M6。**已按隔离范围完成**。G1–G5（含 G3-A2 正式 B0 和 A5）、[G5.5 离线 A1–A5](#g55) 的前置已满足。无需 G5.5-A6 或推理费用授权。遵循[规格 §11.4–5](spec.md#g4)及[§12.1](spec.md#inference-contract)，依据[规格 §3.6–3.7、§6–7](spec.md#delivery)、E14–E20、C08–C12。
 
 **边界**　`engine/src/delivery.rs`、`store/src/delivery/{mod,provider,release}.rs`、`documents/knowledge/identity/lib`、`src/web/`，扩展 `fixtures/m5` 旁的独立通用验收材料，不替换旧夹具。构建者、检查控制器、签发者、发布者与目标适配器分权。原验收脚本入口只按需扩展，旧命令仍有效。复用 G5.5 离线通过的适配器及取证接口，接通 G4 投影与唯一发送标记、G5 的正式 Local 复核与验证、托管延续（含服务连接的版本及身份检查）、签发及查证实现。没有合格现成提供方时须补齐必要组件。另验旧路径与新版 webhook 的绑定分流、撤权对账、前驱 P 在新 B 授权登记后的可回退性。合成端只用于隔离故障，不可替代实际构建和安装。
 
@@ -416,7 +416,7 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M5
 | 3 · M5.5.7-A3 | 发布和回退各取新签署与意图，前态比较，恢复只查 | 两个独立试验版本实际切换并回退；断线、过期、撤权、前态漂移、未决指针均有负例。从首件起追加独立资格事件；同设计新 B 正常换代后允许另签回退 P，对照样本先换 B 再显式撤权必须拒绝；验证 W 和历史原文，回退 P 时注入 A 的套件或回执必须拒绝，核实 v5 原形状独立解码 |
 | 4 · M5.5.7-A4 | 旧 CSV 与通用 CSV 跑同一矩阵；另跑 Go HTTP、TS 静态站两组项目 | 真实编译、不同检查集合与产物安装，区别真实步骤和托管替身。核对每条路径查询、修订和权限撤回。G、V、P0–P5 |
 
-**状态与迁移**：`merge_signed → merged_verified → built → staged_verified → promoted → rolled_back`，分支异常按规格 §6.2。对新版意图、证据、回执、附录与路径作增量关联，按目标登记当前指针；既有记录只经版本化投影读取。失败重验引用原意图且有预算；不得重发已部署动作。**回退**：先关写、冻结未决、核对实物与部署前态；重建索引不重写附录。**完成**：四项全过，C01–C12 无业务耦合回流，原安全反例不丢，正式交付的真实环境验证留待 .8。**接续记录**：待办，A1–A4 未运行、实施未审。交 .8：固定通过检查的工具版本、可信独立验收包、测试矩阵、真实域缺件和回退要求；实验域数据不得当 P。
+**状态与迁移**：`merge_signed → merged_verified → built → staged_verified → promoted → rolled_back`，分支异常按规格 §6.2。对新版意图、证据、回执、附录与路径作增量关联，按目标登记当前指针；既有记录只经版本化投影读取。失败重验引用原意图且有预算；不得重发已部署动作。**回退**：先关写、冻结未决、核对实物与部署前态；重建索引不重写附录。**完成**：四项全过，C01–C12 无业务耦合回流，原安全反例不丢，正式交付的真实环境验证留待 .8。**接续记录**　见[分次复验与正式资格边界](#s7-record)及[操作说明](../../../fixtures/m5-5/delivery/README.md)。交 .8：固定通过检查的工具版本、可信独立验收包、测试矩阵、真实域缺件和回退要求；实验域数据不得当 P。
 
 <a id="s8"></a>
 
@@ -435,7 +435,7 @@ powershell -NoProfile -File tests\postgres\check.ps1 -M5
 
 **两轮防混淆**：用 `(trial_id, iteration, order)` 区分 P 轮和 A 轮。只有第一轮要求基线无 doctor；第二轮以第一轮已验证的 M 为 B，先确认未实现第二轮改进。两轮各自验新增和修改、独立检查及授权，不能把第一轮通过记录移作第二轮记录。前一轮 P 的验收历史和可回退资格不能被第二轮污染。
 
-**状态与迁移**：`baseline → L0 → L1 → L2` 为证据等级，不改变业务运行状态机。无新存储版本；用经核验的专用库与只读探测角色，实物部署与控制面隔离。接续先按 trial/order/intent 查询已有结果；禁止为补证重复执行外部动作。**回退**：异常立即停用对应出站权，按意图核对；恢复 P 也必须单独签署。不具备条件则保持冻结，不能通过强推、倒库或手工改指针伪造恢复。**完成**：A1–A4、D1–D5、L2 均有真实证据，独立验收者从最终实物反查无断点；M6 仍暂停。**接续记录**：待办，A1–A4 未运行、实施未审。下一次仅按已授权的最早未决动作继续；若已达 L2，交付证据并停止。
+**状态与迁移**：`baseline → L0 → L1 → L2` 为证据等级，不改变业务运行状态机。无新存储版本；用经核验的专用库与只读探测角色，实物部署与控制面隔离。接续先按 trial/order/intent 查询已有结果；禁止为补证重复执行外部动作。**回退**：异常立即停用对应出站权，按意图核对；恢复 P 也必须单独签署。不具备条件则保持冻结，不能通过强推、倒库或手工改指针伪造恢复。**完成**：A1–A4、D1–D5、L2 均有真实证据，独立验收者从最终实物反查无断点；M6 仍暂停。**接续记录**　见[分次复验与正式资格边界](#s7-record)及[操作说明](../../../fixtures/m5-5/delivery/README.md)。下一次仅按已授权的最早未决动作继续；若已达 L2，交付证据并停止。
 
 <a id="blockers"></a>
 
@@ -1159,3 +1159,54 @@ powershell -NoProfile -File tests\postgres\check.ps1 -Offline -M4 -Handoff -Peer
 2. 在末次 `revised` 合并已生效、工作进程已中断、`pending` 有一项，尚未 `check` 时恢复第二份。按表用 `jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)::text)` 比较以下 23 张表：`revisions, outlines, approvals, flows, cards, reviews, run_cards, withdrawals, inbox, outbox, runs, jobs, executions, device_requests, delivery_policy, github_deliveries, delivery_intents, delivery_dispatches, delivery_receipts, production_approvals, as_built, deployment_state, audit`。同轮原库、恢复、故障回滚、迁移后及重入后的合并摘要一致：`665105116a88d91b4375a011051739726a2feff67b4b60b30313ba07b35fbefc`。随机 ID 与时钟每轮不同，此值不作跨轮金样。
 3. 新程序访问未升的库拒绝 `profile_mismatch`。隔离副本临时增加 `CHECK(version=5)` 让迁移末段失败，旧客户端仍可读；解除试验约束，升级并重入。v5 客户端再读 v6 `pending` 退出 2、`profile_mismatch`。对 `smoke/first/second/revised` 各读 `delivery` 与 `inspect` 加 `pending`，9 份投影与基线一致，包含历史评审、签署、部署和附录。`inspect revised` 取到的 v2 日志由两个程序离线重放，去除末尾换行后的相同输出 SHA-256 为 `faa002648a05f96bbd2fd2b51f234905fbf933971f2178008b2869b80bea0e68`。
 4. 仅在恢复副本对该未决 ID 执行 `deliver check`，确认提交与临时主干一致，未决数 1→0；二次核对拒绝 `not_pending`。实验端合并调用保持 6，安装保持 10。旧版原库继续原 P5 流程也通过；脚本退出 0，专用容器、卷、网络和镜像标签已清理。未保留含临时身份的数据库备份。
+
+<a id="s7-record"></a>
+
+#### M5.5.7 实施与隔离验收记录 · 2027-01-02
+
+**首轮实施记录，初验时进行中**。本轮明确获准进入 [.7](#s7)。先在 `b64f636` 上核对 A6 工程范围，240 个非 Markdown 文件的快照为 `fc3db1fad81cb25b4a26d7abb6983c0ca20de8cdbef59f4f0520f56719bb7da1`。仅这 44 个文件的变更进本地检查点 `e167e759f2c1d799de00ce345f35a860b7fb13fe`。A6 真推理仍待验证。以下是该提交之上的未提交工作，不含其他工作区材料。
+
+**交付范围**　[014.sql](../../../crates/store/migrations/014.sql) 增量升级 v14，复用工作单、G4 许可和锁，保持旧绑定与 v5 回执原义。入口是 [publish](../../../crates/store/src/project/work/publication.rs)、[shipment](../../../crates/store/src/project/work/publication/shipment.rs) 和既有 WebAuthn 页面。[操作说明](../../../fixtures/m5-5/delivery/README.md)列出完整命令、服务登记、失败和回退。角色网关与检查器是分进程的隔离对端，Git、构建、实装、检查及签署走实际代码。真实 GitHub、独立外部签发服务和生产均未连接。
+
+| 编号 | 本轮验证与结论 |
+|---|---|
+| M5.5.7-A1 | **部分通过**。原 G5 Local 取证从无远端绑定到另签送审，保持 H `96a7437a7739f81c2d3b8a1b0301438f420c3a3d`，独立冷验，隔离 N=42。新版交付另用两个隔离候选，G4 标记与合并意图同事务，裸仓库实际原子比较 B/H，按原始 Git 字节验证双亲 M、树和尾行。合并丢 ACK 后只读恢复，错签名 webhook、同 ID 异载荷、错误主干保护、冲突 M 和再发均不放行。推进 25 小时使原开发、审批和证明过期，独立复验已关闭 PR 和已有 K/A，重新三审，原许可只发送一次。按 K 有界流式读回，预演按 K 和验证摘要定位。正式 live 延续仍缺下述输入与消费连接。 |
+| M5.5.7-A2 | **隔离通过**。控制器核验 B/H/T/M 的 GitMaterial、逐项规则、日志、独立签发、实际时间与前态。危险预演、错误制品、前态漂移均拒绝。真实非零 smoke 不写成功附录。三次失败后第四次无外发。只有签名安装事实或错误时间时保持未决。注入附录插入失败后本地事务整体回滚，按原意图查证写入唯一附录，未重装。 |
+| M5.5.7-A3 | **隔离通过**。两轮重新审批、封存、合并与实装，首轮空前态，次轮 B 取首轮 M。实际两次提升，独立 WebAuthn 回退，恢复 P 字节与 P 的原始验收，丢回执未重复安装。检查独立资格事件与水位、两版审批和两份不可变附录。对照组在回退签后通过 work.withdraw 精确撤销首版历史送审卡，回退外发 0。审批提议、签署、发送均重读预演，拒绝预发布指针漂移。 |
+| M5.5.7-A4 | **隔离对照通过**。旧 CSV P5 走两版本、提升和独立回退。通用 CSV 两范围、Go HTTP、TS 静态站分别从受控的两份源码载体封存、取 M、构建、独立复现、安装、提升，逐项比对 3/3/2/4 个检查。每份附录在两路径可见，amend 后隐藏，撤权和历史不可变性有独立断言。编译只接受固定公开输入，自测和候选 PR 仍使用 Node 夹具。没有在宿主执行不受信源码，也未将其计为原生多语言 Agent 开发或 L1/L2。 |
+
+**工程和回归**　Windows、Kiri、Rust/Cargo 1.91.1、Node 24.10.0、Chromium 159.0.8154.113、Go 1.26.1、TypeScript 6.0.3。[§2](#runbook) G 默认与全特性、两组 Clippy、格式、构建、无参 `clade 0.1.0`、Node 交接 10 项、金样、语法与差异检查退出 0。全特性非忽略测试 110 项。按影响复用本轮各切片实测，未将不同运行拼作一次全绿。
+
+- V 和 P0–P5 使用 `tests/postgres/check.ps1 -Offline`。P0 通过，P1 23 项、P2 12 项、P4 本机交接 2+1 项、P5 1 项通过。P3 全套首跑 802.70 秒，19 项成功，新增 trusted_delivery 在制品协议切换期间构建只得到 possibly_sent，整次退出 1。对齐读回接口后用 `-M3 -TrustedDelivery` 单独复验该项。另跑 `-M3 -PermitRecovery` 2 项通过，含 v11、v12 至 v14、迁移冲突回滚与重入、历史冻结及 G4 四态。沿用原 V5 跨版本证据，未重做真实业务库迁移。
+- G5 `-M3 -AgentHandoff -ServiceContracts` 使用[既有离线镜像与命令](../../../fixtures/m5-5/README.md#service-contracts)。首次 Docker 查询 ETIMEDOUT，在不改超时和断言的情况下串行复验退出 0，88.63 秒。设备协议、执行隔离与接管机制未变，未触发 B0，未启用特权 DinD。
+- [双版本主链与反例](../../../tests/browser/shipment.cjs)、[受控网关](../../../tests/browser/shipment-service.cjs)和[数据库断言](../../../tests/support/work/publication.rs)按操作说明复现。conflict、exhausted、revoked 分别退出 0。Go 安装摘要 `51b1dd0893cda6d879b7c714e0845642f1f883d69a1a9eef8062f20d96303299`，TS `6e40ecfbd0ae3be222d3cd68a03a5d9c90bbcf7004920326d682999ec9691996`，两种 CSV 分别为 `72dc1c80c216bcba2dfcb29241d38a635fa6c37f8eaac40a0ced11fe11590831`、`9a2637a8ace16113defaea481bc343a91eca919febf2655343ad2012d2e1acbe`。单独的 installed_contrast_projects 亦实跑通过。
+
+**主链与快照**　双版本复验 120.85 秒，P 与 A 的 ChangeSet 引用依次为 `52f7c9cc6726950f691b5459e2a06b73c38d043671512a461c014b046bdc8933`、`3c1e5af5346cd80d12915524c9c26d7494f623773070c471c1e0ef95df6a9341`。首轮 M 为 `2a0f77d0c346bfc9b76f89f5accd9ef08f20422d9f8ba71510178857fb3fc7b9`，附录为 `aabe3e8bdd874fce4aa1eaece927b91b5f7c340d727d34a4576ed207b0f17a61`。最后加固网关目标检查后 Go 重验通过，90.03 秒。该时点 252 个非 Markdown 文件的快照为 `03e0ab2e621009a4df7391019d1d088e9fdc803a89b3cb4d4df4d2649b9dc69b`。
+
+**Local 新绑定复验**　另以 [Rust 处理器](../../../tests/support/work/processors.rs)在开发前冻结完整六阶段。经接管、唯一封存、设备离线后重建及独立冷验，追加 v2 映射，错误验证密钥被拒且本地意图仍为三条。重放原签发证据、精确核对映射与文件披露，WebAuthn 单独签署。数据库侧止于送审批准，下游用 G5 隔离契约对端验证同一 H `f206194c12561113656806558fb12c1c5c62d851`、N=42、Q `b7c90d477b58e2d92668394e37a4abc5d7cabf8ae446b82d5482d5e7568caccc`，89.92 秒。此样本不与双版本样本拼成同一交付。G 组再次通过。追加隔离场景后快照为 `348eaf623e41f6b8a6df40fc90d8aa09bf0fb420e260a5180168e0da0d930e0e`。两次均只取版本化和拟纳入的非 Markdown 文件，按路径升序拼接文件原字节 SHA-256、小写十六进制后接两个空格、相对路径和 LF，再取 SHA-256。
+
+**独立审查与复核**　独立只读审查发现的实质问题已按影响修复并复核。重点为错 M 原文及冲突冻结、证据时限和实装时序、资格水位与历史撤权、预演验签、同 K/A 原字节复验及新证据绑定、Go/TS 从 M 独立复现、安装与验收分离，以及提议、签署、发送前的主干与预发布实态复读。物理仓库互斥经核已有唯一索引和共用锁，未重复建锁。六阶段 Local 映射与错密钥对照经独立静态复核，无新增阻断项。上述动态验收由实施会话执行。
+
+**工作区与清理**　核对本次测试项目的容器、网络、卷与专属镜像标签，未见残留，未清理既有环境。53 份 .7 变更经文件范围、已知凭据格式、空白和链接检查，未暂存。未读取其他未跟踪材料。
+
+**初验阻断（后续处理见下）**　当时需继续 .7-A1。[工作单登记](../../../crates/store/src/project/work/scope.rs)与 [Codex v2 策略](../../../crates/engine/src/device/context/agent/v2/experiment.rs)目前能产生真实逐请求凭据的路径只允许 A6 微仓的 `purpose=experiment`。G3 旧控制器消费记录没有独立的真实提供方凭据。[G5 正式资格向量](../../../crates/store/src/service/local.rs)只做离线判定，不能发放正式写权。需接入与 A6 分域的 `purpose=delivery` 新许可和逐次消费、结算、独立审查与验证凭据，按[规格 §12.1](spec.md#inference-contract)在加载、[路由](../../../crates/store/src/project/work/publication/route.rs)、[连接](../../../crates/store/src/project/work/publication/provider.rs)和发送时重核。同源真实域正例与缺证、未决、过期、撤权拒绝均须先隔离验证。当前 live 出站保持拒绝。A6 真实费用或凭据不会补齐此工程缺口。真实 GitHub App、CI、制品和受控部署环境的接入与操作另须授权，留 .8 实测。未启动 .8 或 M6。
+
+#### M5.5.7 续验 · 2027-01-02
+
+**起点和分域**　以 `e167e75` 和上轮 53 份 .7 改动续做。兼容提供方适配已单独在本地建立检查点 `cfc0fb58e90ef4cbb15258a036503cea06257ddf`。原明文文件没有进入本地 Git，因读取权限过宽停用，已核对仓外受限密文并移除工作树明文。配置的非回环 HTTP 服务不满足传输边界。没有外部探测、推理或付费，A6 仍待验证。[清单](a6-readiness.md)列出专属服务的换新、HTTPS、费率、披露、独立签署和单请求探测限制。此授权不含正式推理。
+
+**M5.5.7-A1 补齐**　[许可](../../../crates/engine/src/device/context/agent/v2/experiment.rs)和[网关](../../../infra/a6/policy.cjs)以独立的 delivery 字段、签名域、账户与模型开关冻结开发范围。沿用设备 v3 和既有请求帧，旧帧中名为 experiment 的计量上下文不决定用途，按原始许可及签署域验真。控制器按[原始消费链](../../../crates/store/src/project/work/context/agent/codex/delivery.rs)重验所有代次的请求、发送标记、观察、处置、完整用量、预占与封存引用，核对[独立对账](../../../infra/a6/witness.cjs)、开发、复核、验证和 CI 身份以及原生 B/H/T/D。拒绝实验件、历史缺证、重复、未决、失效、错签、异源及缺少目标授权。过期开发权不再发起推理和送审，合并后的限定恢复与前驱回退保留历史实测时间并另验当前资格。撤权不恢复旧权，只允许原意图只读核实。
+
+**隔离证据**　Windows/Kiri，沿用首轮工具链。以下分次运行退出码均为 0，分别记录时间与覆盖范围。
+
+- 完整 `powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3` 补跑 **20/20**，863.00 秒，含原失败 trusted_delivery。M 为 `313cd0dadf5840905eaa99ae1122c2be0fa9f5851faadb5c7a3a01f8b5845114`，附录为 `51dc23473d27d9ebf7a9289ed82a8346fd00b143eb048cb6e6e1e71be6ef6622`。完整套件先于正式资格补丁，后续按影响另验。
+- A1 复跑 `-M3 -AgentHandoff -ServiceContracts`，103.84 秒。Rust 真实编译、设备离线重建和冷验后，另签同源映射及错密钥拒绝通过。隔离对端 H 为 `856d0cbd018b1d08ce31f58083ae1a7883a53228`，N=42，Q 为 `08e32927de33755a7a60bbbc7dce6c086ccf85343d29761fdec77dc992b5f608`。新增[无网跨语言资格检查](../../../fixtures/m5-5/delivery/README.md)通过，使用临时密钥在默认构建显式执行 3 个 signed_delivery_interop 用例，含 B1/B2、作用域、回执、独立对账、原消费链、跨角色和跨域拒绝、缺失、重放、旧配置拒绝与停写仍可构造只读连接。仅为隔离签名与控制器验证向量，无外部真实身份。
+- A1–A3 在终态收紧后用 `-M3 -TrustedDelivery` 再验两版和回退，146.13 秒。M 为 `fa7b12555a30ec8249416661e7ca249545d6589a755342035f4598833c34c8bc`，附录为 `56405394de379bf8dec35401467065379b8e3c13c3c4c0e556397f77a777ee41`。已实装、pending、conflict、缺状态与错误时间均保留观察，无附录，查证完成后仅写一次。最终 `-DeliveryFault revoked` 两版本 119.47 秒，前驱显式撤权使已签回退零发送。
+- A4 保留首轮 V、P0–P2、P4–P5、四种项目和故障证据。单独 `-TrustedDelivery -DeliverySample go` 复验 112.85 秒，制品摘要与首轮一致，两路径均验 2 项并在设计修订后隐藏。真实构建、隔离实装与合成托管对端分别计证。没有改变设备协议、容器隔离和接管逻辑，按 §2 未重启 B0，未使用特权 DinD。
+- 按 §2 运行完整 G，默认测试 109 项通过、28 项忽略，全特性 110 项通过、69 项忽略，含重叠。两组 Clippy、格式、构建、无参启动 `clade 0.1.0`、Node 语法、`node --test tests/browser/a6.test.cjs tests/browser/handoff.test.cjs` 33 项与四组契约金样通过。显式运行的外部用例另列，忽略数量不计通过。首版独立冷验只处理单一注册候选检查，无法执行的组合在发送前拒绝。托管交付逐项消费各阶段冻结准则。
+
+**独立审查与复核**　只读审查与两次修复复核完成。将真实资格所需的逐笔核对签名移交独立席位，网关无法用 MAC 代签。修复非终态可能误判成功、Rust 池镜像未传、候选多准则接单后无法完成、前驱原始三项证明未重放及合法路径误拒。新增带空格和连续句点的真实 Git 文件名正例及越界反例。发送开关独立于已绑定的只读查证。动态测试由实施端运行。没有把测试密钥签名、回环检查、契约向量和不同样本拼成一条真实服务证据。
+
+**结论**　M5.5.7-A1–A4 在规定的工程与隔离范围内通过，**M5.5.7 已完成**。按首轮同一快照算法，最终 256 个非 Markdown 文件为 `2a1333c90d34b1dfac37413bf3b0e08fd028f432bf5ba59ed6916c82498c64eb`。此版本已验 G、签名互操作、撤权故障和 A6 离线回归。临时 PostgreSQL、网络、卷和专用镜像标签核对无本次残留，保留原环境。历史许可和旧协议继续原域，v14 回退前必须冻结及核清全部未决，恢复步骤见[运行说明](../../../fixtures/m5-5/delivery/README.md)。
+
+**G5.5-A6 仍待验证**　使用 `-M3 -AgentHandoff -CodexOffline -CodexExperiment -RustImage sha256:786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a`，47.89 秒，真实 App Server、8 次合成请求、3 次自测、1 页差异、唯一封存 `f73af83b969064f4b28b7172f77325ac713f660c8fbcb4d07fcfadd6ed2e2ae2`，独立 H 为 `bc445e86a24f2e3a199566670c45695cefa3f6c1`。外部请求、真实 Token、费用和真实推理耗时均为零，无真实模型 Diff。真实第三方协议、结算与自主开发未验，不计 L1/L2。后续可在另获授权时独立准备 [.8-A1](#s8)，.8-A2 前必须另过真实 A6 并重新签正式身份和费用授权。真实托管、外部签发及目标服务按 .8 核实，未启动 .8、doctor 或 M6。

@@ -183,7 +183,7 @@ cargo run --locked --offline -p clade-runner --bin clade-agentd -- once fixtures
 
 ## M5.5.G4 合并许可和只读核对
 
-[存储 v13](../../crates/store/migrations/013.sql) 将已关联 PR 的合并审批与每代许可分开保存。旧试验、送审两步和交付协议继续用原消费键。普通构建止于许可签发，无合并发送入口。
+[存储 v13](../../crates/store/migrations/013.sql) 将已关联 PR 的合并审批与每代许可分开保存。旧试验、送审两步和交付协议继续用原消费键。没有显式 v2 交付绑定时止于许可签发。新绑定与查证见[通用可信交付](delivery/README.md)。
 
 1. 先用 `publication.get` 和 `work.get` 核对工作单、封存引用、当前 Q、审批包、许可代次、前驱、截止及后继。历史卡按原 `serial` 查询。权限、证明、候选、同一 PR 的互斥状态和数据库时钟仍须实时复查。仅看 `available`、`historical` 或 `merge_sent` 不能决定发送。
 2. 仅签署窗口到期且未签发，或账本完整、许可为 `unsent` 且自然到期时，以当前合并卡序号为 `base_rev`，对原 `order,reference` 再次申请 `merge.request`。如 Q 仍有效，核对原 B/H/T/D、N、证据及新代次。重新完成三审和 WebAuthn，只将新卡摘要用于 `authorize`。旧卡不能重放。若 Q 失效且前代已合法关闭，另取 Q、CI 和独立复核。撤权、失效的候选验证、未决写或冻结均不能靠改引用或 `work.renew` 解除。
@@ -234,7 +234,7 @@ powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -AgentHandoff 
 powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -PermitRecovery
 ```
 
-- 两个脚本串行使用各自的一次性 PostgreSQL 项目。联测在同一引擎的非特权设备上重走 G3 合成会话。检查 `PASS independent H=` 与 `PASS: G5 signed Local continuation` 中的 H 一致，并核 N、Q、三条 Local 意图和唯一 ChangeSet。签署使用虚拟认证器。签前快照只访问本机回环，后续服务按规范字节走进程内隔离对端。CI 使用离线向量，保留原始独立验证日志。第三条另核旧版许可和第四代意图。
+- 两个脚本串行使用各自的一次性 PostgreSQL 项目。联测在同一引擎的非特权设备上重走 G3 合成会话。从 .7 起在开发前冻结六个阶段，另登交付 v2 映射并以错误签发身份作拒绝对照。检查 `PASS: Local to delivery v2`，再核 `PASS independent H=` 与 `PASS: G5 signed Local continuation` 中的 H 一致，并核 N、Q、三条 Local 意图和唯一 ChangeSet。签署使用虚拟认证器。签前快照只访问本机回环，后续服务按规范字节走进程内隔离对端。CI 使用离线向量，保留原始独立验证日志。第三条另核旧版许可和第四代意图。
 - 仅试验域接收 `clade.service.v2`。服务实例、角色指纹、政策和控制器账本根在调用前固定。通知只触发重新读取。旧 `/github`、`.6` 与 v5 路由不接收新版发送权。正式资格向量只做离线比对。没有真实推理、真实 GitHub、受保护 CI、制品发布或部署。
 - 隔离测试在临时目录保存调用方、服务方、跨项目计量的独立账本。每本账的外置水位须与数据目录分开保全。仅在试验中使用，密钥临时生成。每个事务快照上限 4 MiB，最多 4095 次写入，达到上限停止。单次请求上限 1 MiB。模拟的费用以最小单位计，按最终规范请求字节的输入上界、未缓存价、强制输出上限和附加费预占。该计量方式尚未核准用于任何真实提供方。
 - 遇到中断或证据冲突先停止新版写，保存原签名请求、角色验证材料、账本与水位。完整历史用 `reconcile` 按原键查证。遇到 `history_gap` 时只可用独立保存的签名请求经 `investigate` 查证，不得补标、退款、重发或另开项目绕过。两份历史均落后时不能由这套试验存储自行判定，需外部可信水位及人工核对。测试结束由临时目录所有者和脚本清理，保留专用离线镜像。
@@ -282,6 +282,6 @@ if ($LASTEXITCODE) { throw 'G5.5 B0 failed' }
 
 ## 兼容与恢复
 
-[006.sql](../../crates/store/migrations/006.sql) 在迁移事务内扩展可见性视图，按首版设计为计划继承仓库，令旧索引失效并将存储升级到 v6；此后 [007.sql](../../crates/store/migrations/007.sql) 添加契约存储并升级到 v7；[008.sql](../../crates/store/migrations/008.sql) 增加工作单、动作消费与撤回记录并升级到 v8；[009.sql](../../crates/store/migrations/009.sql) 增加只读尝试与引用日志，升级到 v9；[010.sql](../../crates/store/migrations/010.sql) 增加分块与候选存储，升级到 v10；[011.sql](../../crates/store/migrations/011.sql) 增加受控提交与托管意图、提案、证据和许可，升级到 v11；[012.sql](../../crates/store/migrations/012.sql) 增加原生基线、原始对象、保留根与回收栅栏，升级到 v12。[013.sql](../../crates/store/migrations/013.sql) 增加合并许可代次、事件和恢复隔离，升级到 v13。只在确认停写、备份、旧动作已排空或可查证时执行。旧库 `simulation` 标志不变；旧客户端不能继续在线访问。索引可用原 `reindex` 按新请求 ID 重建，重建前允许显式降级到权威正文搜索。旧签署 JSON、收件、发件、回执、附录和 v1/v2 事件不重写。发布页将旧版推断与实际验证退出码分栏；`actual` 仍是旧推断，不是新版逐项观察。
+[006.sql](../../crates/store/migrations/006.sql) 在迁移事务内扩展可见性视图，按首版设计为计划继承仓库，令旧索引失效并将存储升级到 v6；此后 [007.sql](../../crates/store/migrations/007.sql) 添加契约存储并升级到 v7；[008.sql](../../crates/store/migrations/008.sql) 增加工作单、动作消费与撤回记录并升级到 v8；[009.sql](../../crates/store/migrations/009.sql) 增加只读尝试与引用日志，升级到 v9；[010.sql](../../crates/store/migrations/010.sql) 增加分块与候选存储，升级到 v10；[011.sql](../../crates/store/migrations/011.sql) 增加受控提交与托管意图、提案、证据和许可，升级到 v11；[012.sql](../../crates/store/migrations/012.sql) 增加原生基线、原始对象、保留根与回收栅栏，升级到 v12。[013.sql](../../crates/store/migrations/013.sql) 增加合并许可代次、事件和恢复隔离，升级到 v13。[014.sql](../../crates/store/migrations/014.sql) 新增独立交付意图、观察、结果、附录、资格事件和水位，升级到 v14。只在确认停写、备份、旧动作已排空或可查证时执行。旧库 `simulation` 标志不变；旧客户端不能继续在线访问。索引可用原 `reindex` 按新请求 ID 重建，重建前允许显式降级到权威正文搜索。旧签署 JSON、收件、发件、回执、附录和 v1/v2 事件不重写。发布页将旧版推断与实际验证退出码分栏；`actual` 仍是旧推断，不是新版逐项观察。
 
 失败时迁移整笔回滚。升级后需回退先停写、保留新记录与审计，在隔离库恢复升级前备份，只读核对未决动作和实际指针，再决定切换。不得改小版本号、从备份盲发动作或复用旧授权。此过程不涉及真实发布或自动降级。

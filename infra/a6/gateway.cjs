@@ -41,6 +41,7 @@ async function exchange(options,socket){
   const live=!localPort;
   const current=()=>approve(dir,policy,contract,live);
   const a=current(),{x}=a;
+  requireThat((x.purpose==='delivery')===(options.delivery===true),'wrong_purpose');
   const input=lines(socket);
   const h=JSON.parse((await input.next()).value);
   socket.write(header(a,h));

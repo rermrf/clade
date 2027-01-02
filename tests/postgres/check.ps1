@@ -4,7 +4,7 @@ param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$GoImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$RustImage,
     [ValidateSet('lost','stop','refused','slow','limited','tool')][string]$CodexFault, [switch]$CodexOffline, [switch]$CodexExperiment, [switch]$CodexHandoff, [switch]$AgentLoop, [switch]$AgentHandoff, [switch]$AgentStops, [switch]$LiveAdmission, [switch]$CladeCheckout, [switch]$Offline,
-    [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker, [switch]$NativeHandoff, [switch]$PermitRecovery, [switch]$ServiceContracts,
+    [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker, [switch]$NativeHandoff, [switch]$PermitRecovery, [switch]$TrustedDelivery, [ValidateSet('conflict','exhausted','revoked')][string]$DeliveryFault, [ValidateSet('go','typescript','csv-current_page','csv-all_filtered')][string]$DeliverySample, [switch]$ServiceContracts,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$PeerImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$EditorImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$ProcessorEditorImage,
@@ -16,6 +16,9 @@ if ($CodexFault -and !$CodexOffline) {throw 'CodexFault requires CodexOffline'}
 if ($CodexHandoff -and (!$Offline -or !$AgentHandoff -or $CodexOffline -or $ServiceContracts -or ($PeerDocker -and $ProcessorEditorImage -cne 'sha256:ea3a10ef176087c7d1edb1527d2ef5e0096f5e6b0716aba30648d7b4aacbef44'))) {throw 'CodexHandoff requires an isolated AgentHandoff with pinned executor'}
 if ($CodexOffline -and (!$Offline -or !$M3 -or !$AgentHandoff -or !$RustImage -or $PeerDocker -or $ServiceContracts)) { throw 'CodexOffline needs standalone offline local AgentHandoff with RustImage' }
 if ($ServiceContracts -and (!$Offline -or !$M3 -or !$AgentHandoff -or !$RustImage -or $PeerDocker)) {throw 'ServiceContracts requires offline local M3 AgentHandoff and RustImage'}
+if ($DeliveryFault -and (!$TrustedDelivery -or $DeliverySample)){throw 'DeliveryFault requires a standalone TrustedDelivery test'}
+if ($DeliverySample -and !$TrustedDelivery){throw 'DeliverySample needs TrustedDelivery'}
+if ($TrustedDelivery -and (!$Offline -or !$M3 -or $PeerDocker -or $PermitRecovery -or $NativeHandoff -or $GoImage -or $RustImage -or $ContextIndex)) {throw 'TrustedDelivery requires standalone offline M3'}
 if ($PermitRecovery -and (!$Offline -or !$M3 -or $NativeHandoff -or $GoImage -or $RustImage -or $AgentLoop -or $AgentHandoff -or $ContextIndex)) { throw 'PermitRecovery requires standalone offline M3' }
 if ($EditorImage -and !$PeerDocker) { throw 'EditorImage requires -PeerDocker' }
 if ($PeerImage -and !$PeerDocker) { throw 'PeerImage requires -PeerDocker' }
@@ -77,6 +80,9 @@ if ($M4) {
     $settings.CLADE_M4_HANDOFF = if ($Handoff) { 'yes' } else { '' }
 }
 if ($M3) {
+    $settings.CLADE_SHIPMENT_PAIR=if($TrustedDelivery -and !$DeliverySample){'yes'}else{''}
+    $settings.CLADE_SHIPMENT_SAMPLE=$DeliverySample
+    $settings.CLADE_DELIVERY_FAULT=$DeliveryFault
     $settings.CLADE_G5_CONTRACT = if($ServiceContracts){'yes'}else{''}
     $settings.CLADE_AGENT_LAB = if($CodexFault){"codex-$CodexFault"} elseif($CodexHandoff){'codex-pair'} elseif($CodexExperiment){'codex-experiment'} elseif($CodexOffline){'codex'} elseif($AgentHandoff){'handoff'} elseif($AgentStops){'stops'} elseif ($LiveAdmission){'admission'} elseif($AgentLoop){'loop'} else {''}
     $settings.CLADE_G2_PROCESSORS = if ($CladeCheckout) {'clade'} elseif ($GoImage) { 'go' } elseif ($RustImage) { 'rust' } else { '' }
@@ -273,7 +279,7 @@ try {
     if ($M3) {
         $testImage=docker --host $endpoint image inspect node:22-bookworm-slim --format '{{.Id}}'
         if ($LASTEXITCODE -or $testImage -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing local Node test image' }
-        $editorPath = if ($AgentLoop -or $AgentHandoff){'./fixtures/m5-5/agent'} elseif ($processorImage) {'./fixtures/m5-5/processors'} else {'./fixtures/m5-5/editor'}
+        $editorPath = if ($TrustedDelivery){'./fixtures/m5-5/delivery/editor'} elseif ($AgentLoop -or $AgentHandoff){'./fixtures/m5-5/agent'} elseif ($processorImage) {'./fixtures/m5-5/processors'} else {'./fixtures/m5-5/editor'}
         if ($processorImage) {
             $testImage=docker --host $endpoint image inspect $processorImage --format '{{.Id}}'
             if ($LASTEXITCODE -or $testImage -cne $processorImage) { throw 'Missing exact offline processor' }
@@ -283,7 +289,8 @@ try {
             $modelImage=docker --host $endpoint image inspect $pinned --format '{{.Id}}'
             if ($LASTEXITCODE -or $modelImage -cne $pinned) {throw 'Missing pinned Codex 0.180.0'}
         } else {
-        docker --context $context build --network=none --pull=false --load -t "clade-editor:$name" $editorPath
+        $sampleArg=if($DeliverySample){@('--build-arg',"SAMPLE=$DeliverySample")}else{@()}
+        docker --context $context build --network=none --pull=false --load -t "clade-editor:$name" @sampleArg $editorPath
         if ($LASTEXITCODE) { throw 'Editor build failed' }
         $builtEditor=$true
         $modelImage=docker --host $endpoint image inspect "clade-editor:$name" --format '{{.Id}}'
@@ -310,6 +317,11 @@ try {
         }
         if ($NativeHandoff) {
             Invoke-NativeHandoff 'local'
+            return
+        }
+        if ($TrustedDelivery) {
+            cargo test --locked --offline --target-dir target/m1-integration --test postgres_m3 -- work::publication::trusted_delivery --exact --ignored --nocapture --test-threads=1
+            if ($LASTEXITCODE) {throw 'Delivery failed'}
             return
         }
         if ($PermitRecovery) {

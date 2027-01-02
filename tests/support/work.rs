@@ -46,7 +46,12 @@ impl Lab {
         let mut vector =
             parse(include_str!("../../fixtures/m5-5/contracts/vectors.json"))["vectors"][2].take();
         let mut registry = vector["registry"].take();
-        let extra = json!({"path":PATHS[1],"ops":["add"]});
+        let ops = if name == "work_ship" {
+            json!(["add", "modify"])
+        } else {
+            json!(["add"])
+        };
+        let extra = json!({"path":PATHS[1],"ops":ops});
         registry["body"]["allowed"]["write_rules"]
             .as_array_mut()
             .unwrap()
@@ -59,6 +64,7 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_ship"
                 | "work_permits"
                 | "work_renew"
                 | "work_reconcile"
@@ -73,12 +79,16 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_ship"
                 | "work_permits"
                 | "work_renew"
                 | "work_reconcile"
                 | "work_elapsed"
         ) {
             publication::configure(&mut registry, &mut vector);
+            if name == "work_ship" {
+                publication::shipping(&mut registry, &mut vector);
+            }
         }
         if let Some(config) = config {
             config.registry(&mut registry, &mut vector);
@@ -89,7 +99,7 @@ impl Lab {
             registry,
             proposal: Value::Null,
         };
-        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 13);
+        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 14);
         for doc in [
             include_str!("../../fixtures/m5-5/idea.json"),
             include_str!("../../fixtures/m5-5/design.json"),
@@ -118,6 +128,7 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_ship"
                 | "work_permits"
                 | "work_renew"
                 | "work_reconcile"
@@ -587,6 +598,22 @@ impl Lab {
     ) {
         use std::io::{BufRead, BufReader};
         let mut node = self.command("node");
+        if self.name == "work_ship"
+            && let Ok(sample) = std::env::var("CLADE_SHIPMENT_SAMPLE")
+            && !sample.is_empty()
+        {
+            if sample == "typescript" {
+                node.env("CLADE_MATRIX_TS", std::env::var("CLADE_MATRIX_TS").unwrap());
+            }
+            node.env("CLADE_SHIPMENT_SAMPLE", sample);
+        }
+        if self.name == "work_ship" && std::env::var("CLADE_SHIPMENT_PAIR").as_deref() == Ok("yes")
+        {
+            node.env("CLADE_SHIPMENT_PAIR", "yes");
+            if let Ok(fault) = std::env::var("CLADE_DELIVERY_FAULT") {
+                node.env("CLADE_DELIVERY_FAULT", fault);
+            }
+        }
         if let Some((path, key)) = permit {
             node.env("CLADE_MODEL_PERMITS", path)
                 .env("CLADE_MODEL_RECEIPT_KEY", key)
@@ -609,6 +636,7 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_ship"
                 | "work_permits"
                 | "work_renew"
                 | "work_reconcile"
@@ -661,6 +689,61 @@ impl Lab {
                 println!("{line}");
                 continue;
             };
+            if key == "shipment-revoke" {
+                assert_eq!(self.name, "work_ship");
+                assert_eq!(
+                    self.db
+                        .query_one("SELECT reason FROM clade.shipment_events WHERE seq=3", &[])
+                        .unwrap()
+                        .get::<_, &str>(0),
+                    "revoked"
+                );
+                assert_eq!(self.count("shipment_events"), 4);
+                writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
+                continue;
+            }
+            if key == "shipment-next" {
+                assert_eq!(self.name, "work_ship");
+                let old: String = self
+                    .db
+                    .query_one(
+                        "SELECT record FROM clade.work_authorities ORDER BY rev DESC LIMIT 1",
+                        &[],
+                    )
+                    .unwrap()
+                    .get(0);
+                let mut a = parse(&old);
+                let m:Value=self.db.query_one("SELECT proof->'body' FROM clade.shipment_results JOIN clade.shipments USING(workspace,intent) WHERE action='merge'",&[]).unwrap().get(0);
+                a["base"] = m["commit"].clone();
+                a["tree"] = m["tree"].clone();
+                a["editor"]["commit"] = m["raw"].clone();
+                let mut files = a["editor"]["files"].as_array().unwrap()[..2].to_vec();
+                for row in self.db.query("SELECT path,convert_from(string_agg(content,''::bytea ORDER BY part),'UTF8') FROM clade.candidate_parts GROUP BY path ORDER BY path",&[]).unwrap(){
+                    files.push(json!({"path":row.get::<_,&str>(0),"text":row.get::<_,&str>(1)}));
+                }
+                a["editor"]["files"] = json!(files);
+                self.db.batch_execute("CREATE OR REPLACE FUNCTION clade.now_ms() RETURNS bigint VOLATILE LANGUAGE sql AS $$ SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint $$").unwrap();
+                self.authority(&a);
+                assert_eq!(
+                    self.db
+                        .query_one("SELECT reason FROM clade.shipment_events WHERE seq=2", &[])
+                        .unwrap()
+                        .get::<_, &str>(0),
+                    "baseline_advanced"
+                );
+                self.proposal["base"] = a["base"].clone();
+                self.propose("next", 1);
+                writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
+                continue;
+            }
+            if key == "shipment-expire" {
+                assert_eq!(self.name, "work_ship");
+                self.db.batch_execute("CREATE OR REPLACE FUNCTION clade.now_ms() RETURNS bigint VOLATILE LANGUAGE sql AS $$ SELECT 90000000+floor(extract(epoch FROM clock_timestamp())*1000)::bigint $$;
+                INSERT INTO clade.post_merge_grants(workspace,invocation,approval,issuer,expires_ms)
+                SELECT workspace,repeat('7',64),approval,request#>>'{registry,body,issuer}',clade.now_ms()+850000 FROM clade.shipments WHERE action='merge'").unwrap();
+                writeln!(child.stdin.as_mut().unwrap(), "ok").unwrap();
+                continue;
+            }
             if key.starts_with("permit-") {
                 assert_eq!(self.name, "work_permits");
                 publication::permit_checkpoint(self, key);
@@ -694,6 +777,7 @@ impl Lab {
                         | "work_frozen"
                         | "work_missing"
                         | "work_publish"
+                        | "work_ship"
                         | "work_permits"
                         | "work_renew"
                         | "work_reconcile"
@@ -758,6 +842,7 @@ impl Lab {
                 | "work_frozen"
                 | "work_missing"
                 | "work_publish"
+                | "work_ship"
                 | "work_permits"
                 | "work_renew"
                 | "work_reconcile"

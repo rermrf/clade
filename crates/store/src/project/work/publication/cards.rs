@@ -59,6 +59,10 @@ impl Context<'_, '_> {
         };
         let target = if action == Purpose::SubmitPr {
             b["risk"] = json!("将已核验候选交给登记的隔离托管端，不授权合并。");
+            if config.live.is_some() {
+                b["risk"] =
+                    json!("向登记的真实托管服务披露已列明的文件，创建分支与 PR。合并需另签。");
+            }
             b["cost"] = json!("创建专用分支与 PR 各至多一次");
             b["pull_request"] = s.pr_body()?;
             let disclosure = if s.dev["scope"]["mode"] == "local" {
@@ -86,6 +90,11 @@ impl Context<'_, '_> {
             b["evidence"] = facts.clone();
             b["risk"] = json!("仅签署确切 PR 的合并许可，本阶段不执行合并。");
             b["cost"] = json!("一次条件合并许可");
+            if config.delivery.is_some() {
+                b["delivery_binding"] = json!(config.delivery);
+                b["risk"] = json!("授权一次条件合并、受信构建和隔离预发布，发布与回退须另签。");
+                b["cost"] = json!("一次合并、一次构建、最多三次隔离预发布");
+            }
             json!({"action":action,"candidate":candidate,"pr":q["number"],"proposal":sum("proposal",q)?,"ci":sum("pr_evidence",facts)?,"pr_review":sum("pr_review",&facts["review"])?,"protection":config.protection,"preview":config.preview,"build_policy":config.build_policy})
         };
         require(expires > start, "approval_expired")?;
@@ -120,6 +129,7 @@ impl Context<'_, '_> {
         let c = self.work_card(&cmd.order, action, None)?;
         require(
             c.approved()?
+                && c.bundle.get("post_merge").is_none()
                 && c.bundle["publication"] == cmd.reference
                 && c.bundle["development_digest"] == s.grant
                 && cmd.approval.as_ref() == Some(&c.hash),

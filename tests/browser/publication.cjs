@@ -9,8 +9,9 @@ const {run,layout,wait,post}=require('./review.cjs');
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const format=process.env.CLADE_FIXTURE_FORMAT;
 const safe=Object.fromEntries(Object.entries(process.env).filter(([k])=>/^(PATH|WINDIR|SYSTEMROOT|TEMP|TMP|PATHEXT)$/i.test(k)));
-module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,three,clickSign,challenge})=>{
+module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,merger,officer,three,clickSign,challenge,vote})=>{
   const root=process.env.CLADE_PUBLICATION_ROOT,cli=process.env.CLADE_EXEC;
+  const shipping=process.env.CLADE_PG_DATABASE==='work_ship';
   const recovery=process.env.CLADE_PG_DATABASE==='work_permits';
   const binding={repository_id:701,installation:702,owner:'lab',repository:'catalog',author_id:703,reviewer_id:705,check_app:704,protection:sha('policy'),preview:'isolated-preview',build_policy:sha('build'),gateway:'loopback'};
   const credentials={};
@@ -22,19 +23,34 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
     const key=randomBytes(32).toString('hex');credentials['CLADE_PUBLICATION_'+role]=key;
     binding[role.toLowerCase()]=sha(key);
   }
-  if(recovery){
+  const deliveryRoles=[];
+  if(shipping){
+    binding.delivery={version:2,release:'isolated-release',hook:sha(process.env.CLADE_PUBLICATION_HOOK)};
+    for(const verb of ['merge','build','stage','promote','rollback']){
+      for(const field of verb==='merge'?['key']:['key','proof']){
+        const k=verb+'_'+field,role=field==='key'?verb.toUpperCase():k.toUpperCase();
+        const secret=['PROMOTE_PROOF','ROLLBACK_PROOF'].includes(role)?process.env['CLADE_PUBLICATION_'+role]:randomBytes(32).toString('hex');
+        credentials['CLADE_PUBLICATION_'+role]=secret;deliveryRoles.push(role);
+        binding.delivery[k]=sha(secret);
+      }
+    }
+    deliveryRoles.push('MERGE_PROOF','POST_MERGE');
+    credentials.CLADE_PUBLICATION_POST_MERGE=randomBytes(32).toString('hex');
+    binding.delivery.post_merge_key=sha(credentials.CLADE_PUBLICATION_POST_MERGE);
+  }
+  if(recovery||shipping){
     credentials.CLADE_PUBLICATION_MERGE_PROOF=randomBytes(32).toString('hex');
     binding.merge_actor=706;binding.merge_proof=sha(credentials.CLADE_PUBLICATION_MERGE_PROOF);
   }
   const test=process.env.CLADE_TEST_IMAGE,model=process.env.CLADE_MODEL_IMAGE;
   const host=process.env.CLADE_DOCKER_ENDPOINT;
   function start(checker){
-    const allowed=checker?['READ','REVIEW','VERIFY','CI','VERIFY_PROOF','REVIEW_PROOF']:['READ','PR','REF'];
+    const allowed=checker?['READ','REVIEW','VERIFY','CI','VERIFY_PROOF','REVIEW_PROOF']:['READ','PR','REF',...deliveryRoles];
     const keys=Object.fromEntries(allowed.map(k=>['CLADE_PUBLICATION_'+k,credentials['CLADE_PUBLICATION_'+k]]));
-    const child=fork(join(__dirname,'publication-service.cjs'),checker?['--checker']:[],{env:{...safe,...keys,CLADE_LONG_PROOF:recovery?'yes':'no',CLADE_FIXTURE_FORMAT:format,CLADE_PUBLICATION_ROOT:root,...(checker?{CLADE_TEST_IMAGE:test,CLADE_DOCKER_ENDPOINT:host}:{})},windowsHide:true,stdio:['ignore','ignore','inherit','ipc']});
+    const child=fork(join(__dirname,'publication-service.cjs'),checker?['--checker']:[],{env:{...safe,...keys,...(shipping?{CLADE_SHIPMENT_SAMPLE:process.env.CLADE_SHIPMENT_SAMPLE,CLADE_MATRIX_ENDPOINT:host,CLADE_MATRIX_TS:process.env.CLADE_MATRIX_TS}:{}),CLADE_LONG_PROOF:recovery?'yes':'no',CLADE_FIXTURE_FORMAT:format,CLADE_PUBLICATION_ROOT:root,...(checker||shipping?{CLADE_TEST_IMAGE:test,CLADE_DOCKER_ENDPOINT:host}:{})},windowsHide:true,stdio:['ignore','ignore','inherit','ipc']});
     const closed=once(child,'close');
     const response=async()=>(await once(child,'message',{signal:AbortSignal.timeout(12000)}))[0];
-    return {ready:response(),response,async control(msg){const p=response();child.send(msg);return p;},async close(){child.kill();await closed;}};
+    return {child,ready:response(),response,async control(msg){const p=response();child.send(msg);return p;},async close(){child.kill();await closed;}};
   }
   const provider=start(false);let checker;
   const control=async msg=>{
@@ -43,6 +59,10 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
   };
   try{
     binding.local_port=(await provider.ready).port;checker=start(true);binding.checker_port=(await checker.ready).port;
+    if(shipping){
+      provider.child.on('message',msg=>{if(msg.verifyShipment)checker.child.send(msg);});
+      checker.child.on('message',msg=>{if(msg.shipmentProof)provider.child.send(msg);});
+    }
     await checkpoint('binding '+JSON.stringify(binding));
     const token=run(['device-add','reader-a','fixtures/m5-5/editor-cap.json']).token;
     const handoff=process.argv.length>2;
@@ -183,6 +203,87 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
       assert.equal(git('cat-file','blob',h.head.value+':.gitignore'),'ignored\n');
       assert.equal(get().bundle.schema,'clade.work.v2');
     }
+    if(shipping){
+      publish('review');publish('verify');apply('publish.request',key);
+      await open(chair,'submit_pr');await clickSign(chair,'submit_pr');
+      const submit=get('submit_pr');
+      publish('publish_ref',submit.digest);publish('create_pr',submit.digest);
+      const webhook=async (extra={},bad=false)=>{
+        const payload=JSON.stringify({number:42,repository:{id:701,full_name:'lab/catalog'},installation:{id:702},pull_request:{number:42,head:{repo:{id:701},sha:h.head.value,ref:'clade/'+reference},base:{ref:'main',repo:{id:701}}},...extra});
+        const tag=require('node:crypto').createHmac('sha256',bad?'wrong':process.env.CLADE_PUBLICATION_HOOK).update(payload).digest('hex');
+        return (await fetch(new URL('/github',url),{method:'POST',headers:{'content-type':'application/json','x-github-event':'pull_request','x-github-delivery':'b5915595-0603-4417-b3a0-a72975f37a08','x-hub-signature-256':'sha256='+tag},body:payload})).status;
+      };
+      assert.equal(await webhook({},true),400);assert.equal(await webhook(),200);
+      assert.equal(await webhook(),200);assert.equal(await webhook({changed:true}),400);
+      publish('snapshot');publish('ci');await control('approve');publish('evidence');
+      apply('merge.request',key);await three('merge');await open(merger,'merge');await clickSign(merger,'merge');
+      const merge=get('merge'),permit=publish('authorize',merge.digest);
+      async function send(op,approval,expected,previous){
+        const child=require('node:child_process').spawn(cli,['publish','-'],{windowsHide:true,timeout:125000,env:{...process.env,...credentials}});
+        const done=once(child,'close');
+        let data='';for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>{data+=chunk.toString();});
+        child.stdin.end(JSON.stringify({...key,op,approval,previous}));
+        const [code]=await done,v=JSON.parse(data);
+        assert.equal(code,expected?2:0,op+' '+v.error);
+        assert.equal(v.error,expected,op+' '+v.error);
+        return v.result;
+      }
+      await require('./shipment.cjs')({permit,merge,publish,send,pending,control,get,open,clickSign,officer,run,layout,checkpoint,three,merger});
+      if(['conflict','exhausted'].includes(process.env.CLADE_DELIVERY_FAULT))return;
+      if(process.env.CLADE_SHIPMENT_PAIR==='yes'){
+        await checkpoint('shipment-next');await control('shipment-next');
+        const original=key.reference;
+        await sign();
+        const cwd=join(root,'second-device'),scratch=join(root,'second-scratch');
+        const env={...safe,GIT_CONFIG_GLOBAL:join(root,'empty'),GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0'};
+        execFileSync('git',['-c','core.hooksPath=/dev/null','-c','core.autocrlf=false','clone','--no-local','--no-hardlinks',join(root,'remote.git'),cwd],{env,windowsHide:true,timeout:8000});
+        fs.mkdirSync(scratch);
+        const second=spawnSync(daemon,['once','fixtures/m5-5/editor-cap.json'],{encoding:'utf8',windowsHide:true,timeout:50000,env:{...safe,CLADE_DEVICE_REPO:cwd,CLADE_DEVICE_ROOT:scratch,CLADE_DOCKER_ENDPOINT:host,CLADE_DEVICE_PORT:new URL(url).port,CLADE_DEVICE_TOKEN:token,CLADE_MODEL_IMAGE:model,CLADE_TEST_IMAGE:test}});
+        assert.equal(second.status,0,second.stderr);
+        key.reference=JSON.parse(second.stdout).reference;assert.ok(key.reference&&key.reference!==original);
+        for(const dir of [cwd,scratch]){assert.equal(dirname(dir),root);assert.ok(!fs.lstatSync(dir).isSymbolicLink());fs.rmSync(dir,{recursive:true,maxRetries:3});}
+        publish('materialize');publish('review');publish('verify');
+        apply('publish.request',key,1);await vote(chair,'submit_pr');
+        const sub=get('submit_pr');
+        publish('publish_ref',sub.digest);publish('create_pr',sub.digest);publish('snapshot');publish('ci');await control('approve');publish('evidence');
+        apply('merge.request',key,2);await three('merge');await vote(merger,'merge');
+        const m=get('merge'),p=publish('authorize',m.digest);
+        assert.equal(publish('merge',m.digest,undefined,p.permit).state,'confirmed');
+        assert.equal((await send('build')).state,'confirmed');assert.equal((await send('stage')).state,'confirmed');
+        const plan=publish('plan_promote');await vote(officer,'promote');
+        assert.equal((await send('promote',plan.digest)).state,'confirmed');
+        const back=publish('plan_rollback');assert.equal(get('rollback').bundle.shipment.source,original);
+        await open(officer,'rollback');await clickSign(officer,'rollback');
+        const revoke=()=>apply('work.withdraw',{order,action:'submit_pr',digest:submit.digest,reason:'revoke predecessor'},submit.bundle.serial);
+        if(process.env.CLADE_DELIVERY_FAULT==='revoked'){
+          revoke();
+          publish('rollback',back.digest,'not_approved');
+          assert.equal((await control('')).calls.rollback,undefined);
+          console.log('PASS: explicit predecessor withdrawal after authority and card replacement stops approved rollback');
+        }else{
+        await control('lost');await send('rollback',back.digest,'outcome_unknown');
+        await control('');
+        const recovered=publish('reconcile',undefined,undefined,pending()[0].intent);assert.equal(recovered.state,'confirmed');
+        const stats=await control('');assert.equal(stats.calls.rollback,1);assert.equal(stats.calls.promote,2);
+        assert.equal(stats.calls.merge,2);assert.equal(stats.calls.build,2);
+        revoke();
+        console.log('PASS: two independent candidates, two promotions and signed rollback to predecessor bytes, no rebuild',original,key.reference);
+        }
+        await checkpoint('shipment-revoke');
+        apply('work.withdraw',{order,action:'submit_pr',digest:sub.digest,reason:'stop'},sub.bundle.serial);
+      }else {
+        if(process.env.CLADE_SHIPMENT_SAMPLE){
+          for(const path of merge.bundle.paths)assert.equal(run(['query','-'],{op:'context',repository:'catalog',path}).as_built.length,1);
+          const revised=apply('amend',{...require('../../fixtures/m5-5/design.json').payload,draft:{body:'# 第二版\n新增验收项',paths:['src/catalog/**']}},1);
+          assert.equal(revised.document.revision,2);
+          for(const path of merge.bundle.paths)assert.equal(run(['query','-'],{op:'context',repository:'catalog',path}).as_built,undefined);
+          console.log('PASS: both knowledge paths hidden on design revision',process.env.CLADE_SHIPMENT_SAMPLE);
+        }
+        apply('work.withdraw',{order,action:'submit_pr',digest:submit.digest,reason:'stop'},submit.bundle.serial);
+      }
+      assert.equal(run(['query','-'],{op:'context',repository:'catalog',path:merge.bundle.paths[0]}).as_built,undefined);
+      return;
+    }
     publish('publish_ref','0'.repeat(64),'not_found');
     await control('lost');publish('review',undefined,'outcome_unknown');
     await control('self-review');publish('check',undefined,'not_independent');
@@ -312,6 +413,6 @@ module.exports=async({url,get,apply,sign,propose,open,project,checkpoint,chair,m
       assert.deepEqual(end.calls,{review:1,verify:1,publish_ref:1,create_pr:1,ci:6});
       assert.deepEqual(end.attempts,[2,8]);
       console.log('PASS: G4 four permits, pre-auth non-GET 2+7 -> 2+8 (one CI), unchanged main, merges 0');
-    }else console.log('PASS: Q, independent CI and review, three new votes, single merge permit; merges 0',q.proposal,permit.permit);
+    }else if(!shipping)console.log('PASS: Q, independent CI and review, three new votes, single merge permit; merges 0',q.proposal,permit.permit);
   } finally {await Promise.all([provider.close(),checker?.close()]);}
 };

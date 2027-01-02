@@ -23,6 +23,7 @@ pub struct Client {
     pub(crate) native: bool,
     pub(crate) agent: bool,
     pub(crate) experiment: bool,
+    pub(crate) metered: bool,
     port: u16,
     token: String,
 }
@@ -38,6 +39,7 @@ impl Client {
             native: false,
             agent: false,
             experiment: false,
+            metered: false,
         })
     }
 
@@ -59,7 +61,7 @@ impl Client {
         deadline: Option<std::time::Instant>,
         dispatch: bool,
     ) -> Result<Value> {
-        let mut timeout = Duration::from_secs(if self.experiment && dispatch { 20 } else { 6 });
+        let mut timeout = Duration::from_secs(if self.metered && dispatch { 20 } else { 6 });
         if let Some(end) = deadline {
             timeout = timeout.min(end.saturating_duration_since(std::time::Instant::now()));
             if timeout.is_zero() {

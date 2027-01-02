@@ -555,6 +555,7 @@ impl Context<'_, '_> {
         if self.tx.query_opt("SELECT FROM clade.permit_status WHERE workspace=$1 AND (state='possibly_sent' OR frozen)
             UNION ALL SELECT FROM clade.merge_quarantine WHERE workspace=$1 LIMIT 1",&[&ws])?.is_some(){return refuse("possibly_sent");}
         if self.tx.query_opt("SELECT FROM clade.publication_intents i LEFT JOIN clade.publication_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL
+            UNION ALL SELECT FROM clade.open_shipments WHERE workspace=$1
             UNION ALL SELECT FROM clade.delivery_dispatches d LEFT JOIN clade.delivery_receipts r USING(workspace,intent) WHERE workspace=$1 AND r.intent IS NULL LIMIT 1",&[&ws])?.is_some(){return refuse("possibly_sent");}
         self.tx.execute("UPDATE clade.snapshot_gate SET frozen=false,database_name=current_database(),database_oid=(SELECT oid FROM pg_database WHERE datname=current_database()) WHERE workspace=$1",&[&ws])?;
         result["generation"] = json!(generation);

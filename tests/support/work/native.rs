@@ -442,7 +442,7 @@ fn v11_upgrade_and_failed_staging_are_atomic() {
         .batch_execute("ALTER TABLE clade.installation DROP CONSTRAINT test_stop")
         .unwrap();
     for _ in 0..2 {
-        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 13);
+        assert_eq!(lab.invoke(&["migrate"], None, None)["storage_version"], 14);
     }
     lab.db
         .batch_execute(

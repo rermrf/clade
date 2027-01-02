@@ -32,12 +32,19 @@ pub(super) fn approvals(record: &Value, mut expected: Value, id: &str) -> Result
         sha256(id) && sha256(dev) && sha256(digest),
         "model_capability_denied",
     )?;
-    let x = &expected["permit"]["experiment"];
-    let status: Value = serde_json::from_slice(&read("active.json", 1024)?)
+    let x = v2::experiment::binding(&expected["permit"]);
+    let delivery = expected["permit"].get("delivery").is_some();
+    let domain = if delivery { "delivery" } else { "a6" };
+    let active = if delivery {
+        format!("active-{id}.json")
+    } else {
+        "active.json".into()
+    };
+    let status: Value = serde_json::from_slice(&read(&active, 1024)?)
         .map_err(|_| invalid("model_capability_denied"))?;
     ensure(
         status == json!({"policy":id,"generation":x["generation"],"suite":x["suite"]})
-            && hash(&read("black-box.rs", 16384)?) == x["suite"],
+            && (delivery || hash(&read("black-box.rs", 16384)?) == x["suite"]),
         "model_capability_denied",
     )?;
     let mut keys = vec![];
@@ -46,10 +53,13 @@ pub(super) fn approvals(record: &Value, mut expected: Value, id: &str) -> Result
         ensure(
             public.len() == 32
                 && !keys.contains(&public)
+                && (!delivery
+                    || x["authority"][role.to_lowercase()]
+                        == clade_engine::project::candidate::hex(&public))
                 && x["reviewer"] != clade_engine::project::candidate::hex(&public),
             "model_capability_denied",
         )?;
-        let message = format!("clade/a6/{role}/v1\n{id}\n{dev}\n{digest}");
+        let message = format!("clade/{domain}/{role}/v1\n{id}\n{dev}\n{digest}");
         let signature = unhex(
             key(&record[role]).map_err(|_| invalid("model_capability_denied"))?,
             64,
@@ -66,6 +76,16 @@ pub(super) fn approvals(record: &Value, mut expected: Value, id: &str) -> Result
 pub(super) fn binding(mark: &Value) -> Value {
     json!({"order":mark["development"],"fence":mark["fence"],"context":mark["experiment"],"stop_ms":mark["stop_ms"],"wire":mark["wire_sha256"]})
 }
+pub(super) fn approval_current(scope: &Value, grant: &str, digest: &Value) -> Result<()> {
+    let id = key(&scope["model_policy_ref"])?;
+    ensure(sha256(id), "invalid_receipt")?;
+    let record: Value = serde_json::from_slice(&read(&format!("{id}.json"), 16383)?)
+        .map_err(|_| invalid("model_capability_denied"))?;
+    ensure(
+        super::approval(&record, scope, grant, digest)?,
+        "model_capability_denied",
+    )
+}
 pub(super) fn recheck(mark: &Value) -> Result<()> {
     let id = key(&mark["permit"])?;
     ensure(sha256(id), "model_capability_denied")?;
@@ -73,8 +93,9 @@ pub(super) fn recheck(mark: &Value) -> Result<()> {
         .map_err(|_| invalid("model_capability_denied"))?;
     let p = &record["permit"];
     ensure(
-        proof(v2::experiment::DOMAIN, p)? == id
-            && p["experiment"] == mark["experiment"]["policy"]
+        proof(v2::experiment::domain(p), p)? == id
+            && v2::experiment::Policy::parse(p).is_ok()
+            && *v2::experiment::binding(p) == mark["experiment"]["policy"]
             && approvals(
                 &record,
                 json!({"permit":p,"scope_digest":mark["experiment"]["scope"],"development":mark["development"]}),
@@ -82,6 +103,40 @@ pub(super) fn recheck(mark: &Value) -> Result<()> {
             )?,
         "model_capability_denied",
     )
+}
+// An accounting receipt authenticated by the gateway is necessary, but
+// insufficient to carry Local work into a hosted installation. This signature
+// belongs to the independent reconciliation seat, never the gateway.
+pub(super) fn verify_witness(public: &str, policy: &str, fact: &Value) -> Result<String> {
+    let digest = key(&fact["body_sha256"])?;
+    ensure(sha256(digest) && sha256(policy), "invalid_receipt")?;
+    let root = std::path::PathBuf::from(
+        std::env::var_os("CLADE_DELIVERY_RECONCILIATIONS").ok_or(Error::Configuration)?,
+    );
+    ensure(root.is_absolute(), "invalid_provider_witness")?;
+    let path = root.join(format!("{policy}-{digest}.json"));
+    let missing = |_| invalid("missing_provider_witness");
+    let meta = path.symlink_metadata().map_err(missing)?;
+    ensure(
+        meta.is_file() && meta.len() <= 1024,
+        "invalid_provider_witness",
+    )?;
+    let cert: Value = serde_json::from_slice(&std::fs::read(path).map_err(missing)?)
+        .map_err(|_| invalid("invalid_provider_witness"))?;
+    let record = key(&cert["provider_record"])?;
+    ensure(
+        sha256(record) && cert == json!({"provider_record":record,"signature":cert["signature"]}),
+        "invalid_provider_witness",
+    )?;
+    let data = clade_engine::project::canonical(
+        "delivery_usage",
+        &json!({"permit":policy,"fact":fact,"provider_record":record}),
+    )
+    .map_err(invalid)?;
+    UnparsedPublicKey::new(&ED25519, unhex(public, 32)?)
+        .verify(&data, &unhex(key(&cert["signature"])?, 64)?)
+        .map_err(|_| invalid("invalid_provider_witness"))?;
+    Ok(record.to_owned())
 }
 pub(super) fn validate(mark: &Value, receipt: &Value, output: usize) -> Result<Value> {
     let f = &receipt["fact"];

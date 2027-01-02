@@ -27,11 +27,21 @@ function encode(v) {
   requireThat(typeof v==='boolean'||Number.isSafeInteger(v));
   return String(v);
 }
-const permitId = p => sha('clade/codex_experiment/v2\n' + encode(p));
+const permitId = p => sha((p.delivery?'clade/codex_delivery/v2\n':'clade/codex_experiment/v2\n')+encode(p));
 function read(file, limit = 16384) {
   const stat = fs.lstatSync(file);
   requireThat(stat.isFile() && stat.size > 0 && stat.size <= limit, 'invalid_file');
   return fs.readFileSync(file);
+}
+function privateFile(file,roots,limit){
+  requireThat(typeof file==='string'&&path.isAbsolute(file),'invalid_identity_file');
+  const resolved=fs.realpathSync(file);
+  for(const root of [...roots,path.resolve(__dirname,'../..')]){
+    const rel=path.relative(fs.realpathSync(root),resolved);
+    requireThat(path.isAbsolute(rel)||rel.startsWith('..'+path.sep),'invalid_identity_file');
+  }
+  requireThat(fs.lstatSync(file).nlink===1,'invalid_identity_file');
+  return read(file,limit);
 }
 const jsonFile = file => JSON.parse(read(file, 131072).toString('utf8').replace(/^\uFEFF/, ''));
 function tag(key, permit, digest, fact, length = 0) {
@@ -51,11 +61,19 @@ function charge(price, usage) {
 const hold = x => charge(x.price, {input:x.input, output:x.output, cached:0, reasoning:0});
 const {endpoint}=require('./compatible.cjs');
 function checkPolicy(p, contract, live, now=Date.now()) {
-  const x=p.experiment;
+  const delivery=Object.hasOwn(p,'delivery'),x=delivery?p.delivery:p.experiment;
+  requireThat(delivery!==Object.hasOwn(p,'experiment'),'ambiguous_purpose');
+  if(delivery){
+    const k=x.authority,roles=[k?.attestor,k?.verifier,k?.b1,k?.b2,x.reviewer];
+    requireThat(live && x.purpose==='delivery' && !x.compatible && roles.every(hex) && new Set(roles).size===5
+      && Object.keys(k).sort().join(',')==='attestor,b1,b2,verifier' && typeof x.task==='string'
+      && x.task.trim() && Buffer.byteLength(x.task)<=1024 && !x.task.includes('\0')
+      && x.suite===p.processors,'invalid_delivery_policy');
+  }else requireThat(x?.purpose==='experiment' && !('task' in x) && !('authority' in x));
   const custom=x?.compatible!==undefined;
   const route=custom?endpoint(x.compatible,x.model):'https://api.openai.com/v1/responses';
   requireThat(!custom || (live && x.purpose==='experiment' && x.total<=500000));
-  requireThat(x?.schema===1 && x.purpose==='experiment' && p.adapter==='clade.agent.v2'
+  requireThat(x?.schema===1 && p.adapter==='clade.agent.v2'
     && (live?hex(x.terms)&&hex(x.reviewer):!('terms' in x)&&!('reviewer' in x)) && p.model_image===contract.image && x.client===contract.client && p.model==='responses-v1'
     && p.meter==='responses-usage/v1' && !('offline' in p) && p.admission_only===false
     && p.max_calls===8 && p.outbound===live && p.origin===(live?'live':'fixture')
@@ -64,7 +82,7 @@ function checkPolicy(p, contract, live, now=Date.now()) {
     && (custom || (x.model==='gpt-4.1-mini-2025-04-14' && x.model===contract.model)) && x.tier==='default'
     && x.region===p.region && x.retention===p.retention && hex(x.suite) && hex(x.proxy_key)
     && hex(p.processors) && hex(p.receipt_key) && new Set([p.receipt_key,x.proxy_key,x.identity]).size===3
-    && x.base?.algorithm==='sha1' && /^[a-f0-9]{40}$/.test(x.base.value)
+    && (x.base?.algorithm==='sha1' && /^[a-f0-9]{40}$/.test(x.base.value) || delivery && x.base?.algorithm==='sha256' && hex(x.base.value))
     && positive(x.port) && x.port>=1024 && x.port<=65535 && positive(x.generation)
     && [x.project,x.identity,x.region,x.retention,x.destruction,x.price.version].every(v=>
        typeof v==='string' && /^[a-zA-Z0-9_.:/-]{1,128}$/.test(v))
@@ -82,7 +100,7 @@ function checkPolicy(p, contract, live, now=Date.now()) {
 }
 function message(role, record) {
   requireThat(hex(record.development) && hex(record.scope_digest));
-  return Buffer.from('clade/a6/'+role+'/v1\n'+permitId(record.permit)+'\n'+record.development+'\n'+record.scope_digest);
+  return Buffer.from((record.permit.delivery?'clade/delivery/':'clade/a6/')+role+'/v1\n'+permitId(record.permit)+'\n'+record.development+'\n'+record.scope_digest);
 }
 function approve(dir, policy, contract, live) {
   requireThat(hex(policy));
@@ -101,22 +119,29 @@ function approve(dir, policy, contract, live) {
       && terms.tokens_per_byte===1 && terms.usage==='responses-usage/v1'
       && [terms.token_evidence,terms.price_evidence,terms.reconciliation,terms.retention_evidence].every(hex),'unverified_terms');
   }
-  const current=jsonFile(path.join(dir,'active.json'));
+  const delivery=x.purpose==='delivery';
+  const current=jsonFile(path.join(dir,delivery?'active-'+policy+'.json':'active.json'));
   requireThat(equal(current,{policy,generation:x.generation,suite:x.suite}) &&
-    sha(read(path.join(dir,'black-box.rs')))===x.suite,'revoked');
+    (delivery || sha(read(path.join(dir,'black-box.rs')))===x.suite),'revoked');
   const scope=jsonFile(path.join(dir,'scope.json'));
   requireThat(sha('clade/scope/v2\n'+encode(scope))===record.scope_digest && equal(scope.model_permit,p)
     && scope.mode==='local' && equal(scope.base,x.base) && scope.model_policy_ref===policy
-    && equal(scope.ranges.read,['src/lib.rs','src/normalize.rs','src/types.rs'])
+    && (delivery ? scope.processors_digest===x.suite && scope.editor.snapshot
+      && scope.editor.snapshot.source_ref && scope.ranges.read.length>0
+      && scope.data_policy?.inference_outbound===true && scope.data_policy.class===p.data_class
+      && scope.editor.writes.every(w=>scope.ranges.read.includes(w.path)||equal(w.ops,['add']))
+      && scope.optional.every(s=>s.source.kind!=='code'||scope.ranges.read.includes(s.source.path))
+      : equal(scope.ranges.read,['src/lib.rs','src/normalize.rs','src/types.rs'])
     && equal(scope.ranges.compile,['Cargo.lock','Cargo.toml','src/lib.rs','src/normalize.rs','src/types.rs','tests/protected.rs'])
     && equal(scope.editor.writes,[{ops:['modify'],path:'src/lib.rs'},{ops:['add'],path:'src/normalize.rs'}])
     && scope.optional.filter(s=>s.source.kind==='section').length===1
     && scope.optional.every(s=>s.source.kind==='section'||s.source.kind==='code'&&['src/types.rs','src/lib.rs'].includes(s.source.path))
-    && scope.mandatory.every(s=>['rules','document','contract'].includes(s.source)),'invalid_disclosure');
+    ) && scope.mandatory.every(s=>['rules','document','contract'].includes(s.source)
+       || delivery&&s.source==='baseline'&&scope.ranges.read.includes(s.path)),'invalid_disclosure');
   const roles=new Set();
   for (const role of ['B1','B2']) {
     const pub=read(path.join(dir,role+'.pub'),32);
-    requireThat(pub.length===32 && pub.toString('hex')!==x.reviewer && !roles.has(sha(pub)) && /^[0-9a-f]{128}$/.test(record[role]),'unauthorized');
+    requireThat(pub.length===32 && (!delivery||pub.toString('hex')===x.authority[role.toLowerCase()]) && pub.toString('hex')!==x.reviewer && !roles.has(sha(pub)) && /^[0-9a-f]{128}$/.test(record[role]),'unauthorized');
     roles.add(sha(pub));
     const key=crypto.createPublicKey({format:'jwk',key:{kty:'OKP',crv:'Ed25519',x:pub.toString('base64url')}});
     requireThat(crypto.verify(null,message(role,record),key,Buffer.from(record[role],'hex')),'unauthorized');
@@ -125,4 +150,4 @@ function approve(dir, policy, contract, live) {
   requireThat(key.length>=32 && sha(key)===x.proxy_key);
   return {record,x,key,policy,scope};
 }
-module.exports={encode,requireThat,sha,hex,id,nat,positive,canonical,equal,permitId,read,jsonFile,tag,charge,hold,checkPolicy,message,approve};
+module.exports={encode,requireThat,sha,hex,id,nat,positive,canonical,equal,permitId,read,privateFile,jsonFile,tag,charge,hold,checkPolicy,message,approve};

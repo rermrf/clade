@@ -2,13 +2,17 @@
 
 Clade 是一个 Rust 2024 workspace。基于 [RFC](docs/Clade-Rust-RFC.md) 的 M0–M5，M5.5.1 新增了非 CSV 需求、设计和计划的草稿读写。已有执行和交付流程仍使用原有审批与验证契约。阶段记录见[实施计划](docs/changes/clade/plan.md)。
 
+## M5.5.7 通用可信交付
+
+存储 v14 在显式登记的隔离目标上支持条件合并、按构建键读回制品、预发布、逐项验收、实施附录和分别签署的提升与回退。结果未知时只能查证原意图。旧版许可与 CSV 路径继续使用原协议。参见[命令与恢复](fixtures/m5-5/delivery/README.md)和[验收边界](docs/changes/clade-m5-5/plan.md#s7-record)。正式送审只接受独立 delivery 许可、逐笔独立对账、原始冷验和评审签名及同源托管绑定。真实托管与生产未启用。
+
 ## M5.5.G5.5 Codex 自主开发实验
 
-用固定版本的真实 Codex App Server 和本机合成回复，在隔离 Rust 微仓中演练读取、局部编辑、失败诊断、复测、Diff 确认与封存。默认关闭，实验没有外部模型通道或交付资格。参见[复验命令与故障恢复](fixtures/m5-5/README.md#codex-offline)和[正式双引擎 B0 记录](docs/changes/clade-m5-5/plan.md#g55-b0)。离线 A1–A5 已完成。[A6 启动与对账](docs/changes/clade-m5-5/a6-readiness.md)说明了单独的 OpenAI Responses 网关、双授权、费用预占与盲样实验。已完成无费联调，真实出站默认关闭。真实推理、自主修复和人工审查仍待独立授权与验证。
+用固定版本的真实 Codex App Server 和本机合成回复，在隔离 Rust 微仓中演练读取、局部编辑、失败诊断、复测、Diff 确认与封存。默认关闭，实验没有外部模型通道或交付资格。参见[复验命令与故障恢复](fixtures/m5-5/README.md#codex-offline)和[正式双引擎 B0 记录](docs/changes/clade-m5-5/plan.md#g55-b0)。离线 A1–A5 已完成。[A6 启动与对账](docs/changes/clade-m5-5/a6-readiness.md)说明了独立的 OpenAI Responses 网关、具名兼容服务、双授权、费用预占与盲样实验。兼容服务可独立签定 Responses 或 Chat Completions。已完成无费联调，真实出站默认关闭。需换用受限身份、核实 HTTPS 地址和费率、完成独立签署后再验证真实推理、自主修复和人工审查。
 
 ## M5.5.G5 服务契约
 
-用 `cargo test --locked --offline -p clade-store --test service` 复验托管、独立检查、推理计量和交付的隔离契约。[联测说明](fixtures/m5-5/README.md#service-contracts)另用 G3 的本地候选、真实 Rust 验证和独立浏览器签署。新接口不提供真实模型、GitHub 或部署入口，旧版命令与存储 v13 保持原行为。
+用 `cargo test --locked --offline -p clade-store --test service` 复验托管、独立检查、推理计量和交付的隔离契约。[联测说明](fixtures/m5-5/README.md#service-contracts)另用 G3 的本地候选、真实 Rust 验证和独立浏览器签署。G5 的隔离契约不产生正式调用资格，v13 旧记录按原协议读取。
 
 ## M5.5.G4 合并许可恢复
 

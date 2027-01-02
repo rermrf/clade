@@ -318,7 +318,8 @@ impl Continuation<'_> {
                 && !f.calls.is_empty()
                 && hashes(&f.calls)
                 && hashes([&f.review, &f.verification])
-                && f.stages == ["candidate", "pr"]
+                && (f.stages == ["candidate", "pr"]
+                    || f.stages == ["build", "candidate", "pr", "promote", "rollback", "stage"])
                 && f.consent(b, &self.mapping.body, s.approval.clone(), s.expires_at)?
                     == self.consent.body,
             "ineligible",

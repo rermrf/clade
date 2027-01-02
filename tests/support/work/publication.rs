@@ -27,6 +27,130 @@ pub(super) fn configure(reg: &mut Value, vector: &mut Value) {
     spec["criteria"] = json!([item]);
     spec["platform_gates"] = json!(["exact-title"]);
 }
+pub(super) fn shipping(reg: &mut Value, vector: &mut Value) {
+    let stages = json!(["build", "candidate", "pr", "promote", "rollback", "stage"]);
+    reg["body"]["checks"][0]["stages"] = stages.clone();
+    vector["acceptance"]["body"]["criteria"][0]["stages"] = stages;
+    for c in [&mut reg["body"]["allowed"], &mut vector["profile"]["body"]] {
+        let stage = c["handlers"][2].clone();
+        let mut build = stage.clone();
+        build["stage"] = json!("build");
+        let mut promote = stage.clone();
+        promote["stage"] = json!("promote");
+        let mut rollback = stage.clone();
+        rollback["stage"] = json!("rollback");
+        c["handlers"] = json!([
+            build,
+            c["handlers"][0],
+            c["handlers"][1],
+            promote,
+            rollback,
+            stage
+        ]);
+        c["environments"][0]["controlled_target"] = json!("isolated-preview");
+        let mut release = c["environments"][0].clone();
+        release["logical"] = json!("release");
+        release["controlled_target"] = json!("isolated-release");
+        c["environments"].as_array_mut().unwrap().push(release);
+        c["budgets"]["attempts"] = json!(3);
+    }
+    if let Ok(name) = std::env::var("CLADE_SHIPMENT_SAMPLE")
+        && !name.is_empty()
+    {
+        let vectors = parse(include_str!(
+            "../../../fixtures/m5-5/contracts/vectors.json"
+        ));
+        let sample = vectors["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == name)
+            .unwrap();
+        let mut criteria = sample["acceptance"]["body"]["criteria"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let mut checks = sample["registry"]["body"]["checks"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let mut base = vector["acceptance"]["body"]["criteria"][0].clone();
+        let mut check = reg["body"]["checks"][0].clone();
+        base["stages"] = json!(["candidate", "pr"]);
+        check["stages"] = base["stages"].clone();
+        for (a, b) in criteria.iter_mut().zip(&mut checks) {
+            a["stages"] = json!(["build", "promote", "rollback", "stage"]);
+            a["task"] = base["task"].clone();
+            a["source"] = base["source"].clone();
+            a["timeout_ms"] = json!(100000);
+            b["stages"] = a["stages"].clone();
+            b["rule"]["timeout_ms"] = a["timeout_ms"].clone();
+        }
+        criteria.push(base);
+        checks.push(check);
+        criteria.sort_by_key(|c| c["id"].to_string());
+        checks.sort_by_key(|c| c["rule"]["check"]["id"].to_string());
+        let gates = Value::Array(
+            checks
+                .iter()
+                .map(|c| c["rule"]["check"]["id"].clone())
+                .collect(),
+        );
+        reg["body"]["checks"] = json!(checks);
+        reg["body"]["allowed"]["required_checks"] = gates.clone();
+        vector["profile"]["body"]["required_checks"] = gates.clone();
+        vector["acceptance"]["body"]["platform_gates"] = gates;
+        vector["acceptance"]["body"]["criteria"] = json!(criteria);
+    }
+}
+
+#[test]
+#[ignore = "isolated v2 delivery: check.ps1 -Offline -M3"]
+fn trusted_delivery() {
+    let (mut lab, _) = candidate::sealed_lab("work_ship");
+    interrupt(&mut lab);
+    lab.db.batch_execute("CREATE SEQUENCE public.lose_note;CREATE FUNCTION public.interrupt_note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('public.lose_note')=1 THEN RAISE EXCEPTION 'interrupt'; END IF; RETURN NEW; END $$; CREATE TRIGGER interrupt_note BEFORE INSERT ON clade.shipment_notes FOR EACH ROW EXECUTE FUNCTION public.interrupt_note()").unwrap();
+    lab.browser();
+    let fault = std::env::var("CLADE_DELIVERY_FAULT").unwrap_or_default();
+    if matches!(fault.as_str(), "conflict" | "exhausted") {
+        let conflict = fault == "conflict";
+        assert_eq!(lab.count("shipment_notes"), 0);
+        assert_eq!(lab.count("open_shipments"), i64::from(conflict));
+        assert_eq!(lab.count("shipment_results"), if conflict { 1 } else { 6 });
+        assert_eq!(lab.count("shipment_observations"), i64::from(conflict));
+        return;
+    }
+    let pair = std::env::var("CLADE_SHIPMENT_PAIR").as_deref() == Ok("yes");
+    assert_eq!(lab.count("shipment_notes"), if pair { 2 } else { 1 });
+    assert_eq!(lab.count("open_shipments"), 0);
+    let veto = pair && fault == "revoked";
+    assert_eq!(
+        lab.count("shipment_results"),
+        if veto {
+            10
+        } else if pair {
+            11
+        } else {
+            6
+        }
+    );
+    assert_eq!(lab.count("shipment_events"), if pair { 5 } else { 2 });
+    assert_eq!(lab.count("shipment_hooks"), 1);
+    assert_eq!(lab.count("shipment_observations"), 5);
+    for t in [
+        "shipments",
+        "shipment_results",
+        "shipment_events",
+        "shipment_notes",
+    ] {
+        assert!(
+            lab.db
+                .execute(&format!("DELETE FROM clade.{t}"), &[])
+                .is_err()
+        );
+    }
+}
+
 pub(super) fn interrupt(lab: &mut Lab) {
     lab.db.batch_execute("CREATE SEQUENCE public.lose_first;CREATE FUNCTION public.interrupt_first() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF nextval('public.lose_first')=1 THEN RAISE EXCEPTION 'interrupt'; END IF; RETURN NEW; END $$; CREATE TRIGGER interrupt_first BEFORE INSERT ON clade.publication_receipts FOR EACH ROW EXECUTE FUNCTION public.interrupt_first()").unwrap();
 }

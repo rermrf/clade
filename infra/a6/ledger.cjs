@@ -100,6 +100,7 @@ class Ledger {
   frozen(){return !!this.db.prepare("SELECT 1 FROM events WHERE kind='conflict'").get();}
   capacity({x,record,policy},now=Date.now()){
     const project=this.account,cost=hold(x);
+    requireThat((x.purpose==='delivery')===(project.purpose==='delivery'),'account_mismatch');
     if(x.compatible||project.provider){
       requireThat(x.compatible && project.provider===x.compatible.id && project.model===x.model
         && project.endpoint===x.route && project.protocol===x.compatible.protocol
