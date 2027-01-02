@@ -30,8 +30,12 @@ function select(call,file,arg) {
       generation:m.generation,port:m.port,proxy_key:m.proxy_key,region:m.region,retention:m.retention,
       destruction:m.destruction,price:m.price,input:25600,output:4096,total_input:204800,total_output:32768,
       single:m.single,total:m.total,rpm:account.rpm,tpm:account.tpm};
+    if(cfg.compatible!==undefined){
+      x.compatible=cfg.compatible;x.model=cfg.model;
+      x.route=require('./compatible.cjs').endpoint(x.compatible,x.model);
+    }
     const p={workspace:m.workspace,repo_id:m.repo_id,order:m.order,origin:'live',model_image:contract.image,
-      processors:m.processors,model:'responses-v1',provider:'openai',data_class:m.data_class,adapter:'clade.agent.v2',
+      processors:m.processors,model:'responses-v1',provider:x.compatible?.id||'openai',data_class:m.data_class,adapter:'clade.agent.v2',
       destination:x.route,region:x.region,retention:x.retention,meter:'responses-usage/v1',outbound:true,
       fee_micros:x.total,expires_ms:m.expires_ms,receipt_key:m.receipt_key,max_calls:8,admission_only:false,experiment:x};
     checkPolicy(p,contract,true);
@@ -44,6 +48,11 @@ function select(call,file,arg) {
   }
   if(call==='init'){
     requireThat(cfg.account.source==='real' && cfg.account.currency==='USD' && /^proj_[\w-]+$/.test(cfg.account.project));
+    if(cfg.compatible){
+      const endpoint=require('./compatible.cjs').endpoint(cfg.compatible,cfg.model);
+      requireThat(cfg.account.provider===cfg.compatible.id && cfg.account.endpoint===endpoint
+        && cfg.account.protocol===cfg.compatible.protocol && cfg.account.model===cfg.model && cfg.account.limit<=2000000,'account_mismatch');
+    }
     Ledger.init(cfg.ledger,cfg.account);
     return {initialized:true};
   }
@@ -86,6 +95,10 @@ function select(call,file,arg) {
   const policy=cfg.policy,dir=cfg.directory;
   if(call==='serve')requireThat(arg===policy && process.env.CLADE_A6_ENABLE===policy,'disabled');
   const {x,record}=approve(dir,policy,contract,true);
+  requireThat(canonical(cfg.compatible??false)===canonical(x.compatible??false)
+    && (!x.compatible || (cfg.model===x.model && cfg.account.limit<=2000000
+      && cfg.account.provider===x.compatible.id && cfg.account.endpoint===x.route
+      && cfg.account.protocol===x.compatible.protocol && cfg.account.model===x.model)),'account_mismatch');
   requireThat(x.input===25600 && x.total_input===x.input*record.permit.max_calls
     && x.total_output===x.output*record.permit.max_calls && x.total>=hold(x)*record.permit.max_calls,'insufficient_headroom');
   const ledger=new Ledger(cfg.ledger,call==='check');
@@ -105,14 +118,14 @@ function select(call,file,arg) {
   ledger.capacity({x,record,policy});
   }catch(e){ledger.close();throw e;}
   const credential=()=>{
-    const file=process.env.CLADE_A6_PROJECT_KEY_FILE;
+    const file=x.compatible?cfg.credential_file:process.env.CLADE_A6_PROJECT_KEY_FILE;
     requireThat(typeof file==='string' && path.isAbsolute(file),'invalid_identity_file');
     for(const root of [dir,path.dirname(cfg.ledger),cfg.account.witness,path.resolve(__dirname,'../..')]){
       const relative=path.relative(fs.realpathSync(root),fs.realpathSync(file));
       requireThat(path.isAbsolute(relative)||relative.startsWith('..'+path.sep),'invalid_identity_file');
     }
     const key=read(file,512).toString('ascii').trim();
-    requireThat(/^sk-proj-[a-zA-Z0-9_-]{32,}$/.test(key) && sha(key)===x.identity,'wrong_project_identity');
+    requireThat((x.compatible?/^[A-Za-z0-9_.~+\/-]{16,512}$/.test(key)&&!key.startsWith('sk-proj-'):/^sk-proj-[a-zA-Z0-9_-]{32,}$/.test(key)) && sha(key)===x.identity,'wrong_project_identity');
     return key;
   };
   const options={contract,dir,policy,ledger,credential};

@@ -28,7 +28,7 @@ function verifyProof(a,row,proof){
     f.source===x.source && f.price===x.price.version && f.project===x.project && f.model===x.model &&
     f.identity===x.identity && f.tier===x.tier && f.meter==='responses-usage/v1' &&
     f.client_request==='clade-'+row.id && f.fee_micros===charge(x.price,f.usage) &&
-    validId(f.request) && validId(f.response) && f.response.startsWith('resp_') &&
+    validId(f.request) && validId(f.response) && (x.compatible?.protocol==='chat'||f.response.startsWith('resp_')) &&
     hex(f.body_sha256) && hex(f.reply_sha256) && ['completed','discarded'].includes(f.status)
     && nat(f.output_bytes) && f.output_bytes<=4096 && f.observed_ms>=row.start,'invalid_proof');
 }
@@ -40,6 +40,7 @@ class Ledger {
   static init(file,account) {
     requireThat(['synthetic','real'].includes(account.source) && positive(account.limit)
       && positive(account.rpm) && positive(account.tpm) && positive(account.input) && positive(account.output));
+    if(account.provider)requireThat(account.limit<=2000000,'account_mismatch');
     const dir=witness(file,account);
     fs.closeSync(fs.openSync(file,'wx',0o600));
     const db=new DatabaseSync(file);
@@ -99,6 +100,11 @@ class Ledger {
   frozen(){return !!this.db.prepare("SELECT 1 FROM events WHERE kind='conflict'").get();}
   capacity({x,record,policy},now=Date.now()){
     const project=this.account,cost=hold(x);
+    if(x.compatible||project.provider){
+      requireThat(x.compatible && project.provider===x.compatible.id && project.model===x.model
+        && project.endpoint===x.route && project.protocol===x.compatible.protocol
+        && project.limit<=2000000 && x.total<=500000,'account_mismatch');
+    }
     requireThat(!this.frozen(),'frozen');
     requireThat(now<record.permit.expires_ms,'revoked');
     // One flight in the entire project, including uncertain calls from older approvals.
@@ -108,6 +114,7 @@ class Ledger {
     const account=sum('').get(), own=sum("WHERE state<>'not_sent' AND (work=? OR policy=? OR development=?)").get(orderId(record.permit),policy,record.development);
     requireThat(!this.db.prepare('SELECT 1 FROM calls WHERE work=? AND state IN (\'marked\',\'unknown\',\'settled\',\'discarded\') AND (policy<>? OR development<>?)')
       .get(orderId(record.permit),policy,record.development),'order_already_bound');
+    if(x.compatible?.probe)requireThat(own.n===0,'request_limit');
     const rate=sum("WHERE state<>'not_sent' AND start>?").get(now-60000);
     requireThat(now>=account.last && own.n<record.permit.max_calls && rate.n+record.permit.max_calls-own.n<=Math.min(x.rpm,project.rpm)
       && (rate.n+record.permit.max_calls-own.n)*(x.input+x.output)<=Math.min(x.tpm,project.tpm),'request_limit');

@@ -16,7 +16,7 @@ const contract=JSON.parse(execFileSync(process.env.CLADE_TEST_AGENTD||path.resol
 const text=JSON.stringify({decision:{action:'stop'}});
 const good=()=>response({model:contract.model,max_output_tokens:4096},text);
 
-function fixture(t,live=false,termsOverride={}){
+function fixture(t,live=false,termsOverride={},compatible){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'clade-a6-'));
   const file=p=>path.join(dir,p);
   const handles=[];
@@ -33,6 +33,12 @@ function fixture(t,live=false,termsOverride={}){
     input:204800,output:32768,limit:134352,rpm:8,tpm:300000};
   fs.mkdirSync(file('witness'));fs.mkdirSync(file('books'));
   const cfg={account,ledger:file('books/db'),directory:dir,contract:write('contract',contract)};
+  if(compatible){
+    const model='test-model',endpoint=require('../../infra/a6/compatible.cjs').endpoint(compatible,model);
+    Object.assign(cfg,{compatible,model});
+    Object.assign(account,{model,provider:compatible.id,endpoint,protocol:compatible.protocol});
+    Object.assign(termsOverride,{model,compatible,endpoint,protocol_evidence:sha('offline')});
+  }
   const config=write('config',cfg);
   const metadata={workspace:'library',repo_id:'local-books',order:'work-1',processors:sha('suite'),data_class:'public',
     base:{algorithm:'sha1',value:'f'.repeat(40)},suite:sha(box),region:'test',retention:'approved',destruction:'after',
@@ -76,9 +82,10 @@ function fixture(t,live=false,termsOverride={}){
     edit(f);
     const wire=canonical(f);
     const input=[...contract.developer,wire].map((text,i)=>({type:'message',role:i===2?'user':'developer',content:[{type:'input_text',text}]}));
-    const raw=canonical({model:x.model,stream:true,input,tools:[],tool_choice:'none',parallel_tool_calls:false,
+    const body={model:x.model,stream:true,input,tools:[],tool_choice:'none',parallel_tool_calls:false,
       store:false,service_tier:'default',max_output_tokens:x.output,
-      text:{format:{name:'codex_output_schema',type:'json_schema',strict:true,schema:contract.schema}}});
+      text:{format:{name:'codex_output_schema',type:'json_schema',strict:true,schema:contract.schema}}};
+    const raw=canonical(compatible?.protocol==='chat'?require('../../infra/a6/compatible.cjs').chatBody(body):body);
     const context={order:record.development,stop_ms:expires_ms,wire:sha(wire),fence:{epoch:1},
       context:{policy:x,scope:record.scope_digest,thread:f.thread,round:1,previous:f.previous,draft:f.draft,
         parts:sha('clade/experiment_parts/v2\n'+encode(f.inputs.map(i=>i.reference)))}};
@@ -117,6 +124,63 @@ test('no-network real-shape preflight, no implicit activation, incompatible iden
 });
 test('even approved terms require a finite millisecond timestamp',t=>{
   assert.throws(()=>fixture(t,true,{until:'Infinity'}),/unverified_terms/);
+});
+test('compatible providers pin identity, account, HTTPS destination and one protocol',async t=>{
+  const {endpoint}=require('../../infra/a6/compatible.cjs');
+  for(const protocol of ['responses','chat']){
+    const c={id:'dedicated',base_url:'https://test.invalid:8443/v1',protocol};
+    const {x,a,config,write,envelope,cfg,open}=fixture(t,true,{},c);
+    const {raw,ticket}=envelope('dry');
+    checkBody(raw,contract,a,ticket);
+    assert.equal(a.record.permit.provider,'dedicated');
+    assert.throws(()=>checkBody(canonical({...JSON.parse(raw),tools:[{}]}),contract,a,ticket));
+    const opts=transport(x,'clade-dry',raw,'no-secret');
+    assert.equal(opts.hostname,'test.invalid');
+    assert.equal(opts.port,8443);
+    assert.equal(opts.path,protocol==='chat'?'/v1/chat/completions':'/v1/responses');
+    assert.equal(opts.headers['OpenAI-Project'],undefined);
+    const book=open();book.capacity(a);
+    assert.equal(select('check',config).outbound,false);
+    write('config',{...cfg,policy:a.policy,model:'fallback'});
+    assert.throws(()=>select('check',config),/account_mismatch/);
+    for(const base_url of ['http://test.invalid/v1','https://api.openai.com/v1','https://user@test.invalid/v1',
+      'https://test.invalid/v1?query','https://test.invalid/v1/..','https://test.invalid/v1#foo']){
+      assert.throws(()=>endpoint({...c,base_url},x.model));
+    }
+    assert.throws(()=>endpoint({...c,id:'openai'},x.model));
+    if(protocol!=='chat')continue;
+    const response={object:'chat.completion',id:'chatcmpl-test',model:x.model,service_tier:'default',
+      choices:[{index:0,finish_reason:'stop',message:{role:'assistant',content:text}}],
+      usage:{prompt_tokens:200,completion_tokens:30,total_tokens:230,prompt_tokens_details:{cached_tokens:0},
+      completion_tokens_details:{reasoning_tokens:0}}};
+    const port=await local(t,(req,res)=>{assert.equal(req.url,'/v1/chat/completions');
+      assert.equal(req.headers.authorization,undefined);
+      res.writeHead(200,{'content-type':'application/json','x-request-id':'req_42'}).end(JSON.stringify(response));});
+    const run=()=>post({x:{...x,source:'synthetic'}},'c',raw,undefined,{},undefined,port);
+    assert.equal((await run()).item,'choice_0');
+    response.choices[0].finish_reason='length';assert.equal((await run()).usable,false);
+    response.choices[0].finish_reason='stop';response.choices[0].message.tool_calls=[{}];
+    assert.equal((await run()).usable,false);
+    delete response.choices[0].message.tool_calls;
+    response.store=true;assert.equal((await run()).usable,false);delete response.store;
+    response.usage.cache_creation_input_tokens=2;await assert.rejects(run());delete response.usage.cache_creation_input_tokens;
+    response.choices={0:response.choices[0],length:1};assert.equal((await run()).usable,false);
+    const unknown=good();unknown.usage.cache_creation_input_tokens=1;
+    assert.throws(()=>result(unknown,{...x,model:unknown.model},{}),/invalid_usage/);
+    response.model='fallback';await assert.rejects(run());
+  }
+});
+test('signed probe stops at first charged call and incompatible budgets fail before init',t=>{
+  const {x,a,p,open,config,cfg,write,envelope,proof}=fixture(t,true,{},{
+    id:'dedicated',base_url:'https://test.invalid/v1',protocol:'responses',probe:true});
+  assert.throws(()=>checkPolicy({...p,receipt_key:x.identity},contract,true));
+  assert.throws(()=>checkPolicy({...p,experiment:{...x,proxy_key:x.identity}},contract,true));
+  write('config',{...cfg,account:{...cfg.account,limit:2000001}});
+  assert.throws(()=>select('init',config));assert.equal(fs.existsSync(cfg.ledger),false);
+  const book=open(),{intent}=envelope('unique');
+  const held=book.reserve(a,'unique',intent);book.mark('unique',held,()=>{});
+  book.settle(a,'unique',held,proof('unique',intent),false);
+  assert.throws(()=>book.capacity(a),/request_limit/);
 });
 test('a read interrupts diff pagination on the same draft',()=>{
   const {advanceReview}=require('../../infra/a6/audit.cjs'),pages=[];

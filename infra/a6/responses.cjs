@@ -3,6 +3,7 @@
 const {isDeepStrictEqual}=require('node:util');
 const http=require('node:http'), https=require('node:https');
 const {encode,requireThat,id,nat,positive,sha,hex,canonical,equal}=require('./policy.cjs');
+const {endpoint,chatBody,chatResult}=require('./compatible.cjs');
 const validPaths=new Set(['src/lib.rs','src/types.rs','src/normalize.rs']);
 function checkBody(raw,contract,a,ticket) {
   const {x,record,scope}=a;
@@ -11,13 +12,14 @@ function checkBody(raw,contract,a,ticket) {
     && /^[a-f0-9]{64}$/.test(processId) && b.order===record.development && b.context.scope===record.scope_digest
     && equal(b.context.policy,x) && b.stop_ms<=record.permit.expires_ms,'invalid_ticket');
   requireThat(Buffer.byteLength(raw)<=24576 && Buffer.byteLength(raw)+1024<=x.input,'input_limit');
-  const body=JSON.parse(raw), wire=body.input[2].content[0].text;
+  const body=JSON.parse(raw),chat=x.compatible?.protocol==='chat';
+  const wire=chat?body.messages[2].content:body.input[2].content[0].text;
   const input=[...contract.developer,wire].map((text,i)=>({
     type:'message',role:i===2?'user':'developer',content:[{type:'input_text',text}]}));
   const expected={model:x.model,stream:true,input,tools:[],tool_choice:'none',parallel_tool_calls:false,
     store:false,service_tier:'default',max_output_tokens:x.output,
     text:{format:{name:'codex_output_schema',type:'json_schema',strict:true,schema:contract.schema}}};
-  requireThat(raw===canonical(expected) && sha(wire)===b.wire,'unsafe_request');
+  requireThat(raw===canonical(chat?chatBody(expected):expected) && sha(wire)===b.wire,'unsafe_request');
   const f=parse(wire);
   const only=(o,allowed)=>Object.keys(o).every(k=>allowed.includes(k));
   requireThat(only(f,['protocol','method','origin','test','inputs','available','files','diagnostic','review','patch',
@@ -182,6 +184,7 @@ function result(r,x,ids){
     r.model===x.model && r.service_tier===x.tier && r.max_output_tokens===x.output && (r.store===undefined||r.store===false),'wrong_model');
   ids.response=r.id;
   const u=r.usage;
+  require('./compatible.cjs').knownUsage(u,false);
   const usage={input:u?.input_tokens,output:u?.output_tokens,cached:u?.input_tokens_details?.cached_tokens,
     reasoning:u?.output_tokens_details?.reasoning_tokens};
   requireThat(positive(usage.input) && nat(usage.output) && nat(usage.cached) && nat(usage.reasoning)
@@ -205,15 +208,18 @@ function transport(x,client,raw,credential,localPort){
   const live=x.source==='real';
   const headers={'content-type':'application/json',accept:'text/event-stream, application/json',
     'content-length':Buffer.byteLength(raw),'x-client-request-id':client,connection:'close'};
+  let target;
   if(live){
+    const expected=x.compatible?endpoint(x.compatible,x.model):'https://api.openai.com/v1/responses';
     requireThat(localPort===undefined && credential && sha(credential)===x.identity
-      && x.route==='https://api.openai.com/v1/responses','identity_mismatch');
+      && x.route===expected,'identity_mismatch');
+    target=new URL(expected);
     headers.authorization='Bearer '+credential;
-    headers['OpenAI-Project']=x.project;
+    if(!x.compatible)headers['OpenAI-Project']=x.project;
   }else requireThat(x.source==='synthetic' && !credential && Number.isInteger(localPort) && localPort>=1024);
-  const options=live?{hostname:'api.openai.com',port:443,servername:'api.openai.com',rejectUnauthorized:true,
+  const options=live?{hostname:target.hostname,port:Number(target.port||443),servername:target.hostname,rejectUnauthorized:true,
     minVersion:'TLSv1.2'}:{hostname:'127.0.0.1',port:localPort};
-  return {...options,agent:false,method:'POST',path:'/v1/responses',headers,maxHeaderSize:16384};
+  return {...options,agent:false,method:'POST',path:target?.pathname||(x.compatible?.protocol==='chat'?'/v1/chat/completions':'/v1/responses'),headers,maxHeaderSize:16384};
 }
 function post(a,client,raw,signal,ids,credential,localPort){
   const {x}=a;
@@ -236,7 +242,10 @@ function post(a,client,raw,signal,ids,credential,localPort){
         }
         requireThat(res.complete,'truncated');
         const data=new TextDecoder('utf8',{fatal:true}).decode(Buffer.concat(chunks));
-        resolve(result(decode(data,type,ids),x,ids));
+        if(x.compatible?.protocol==='chat'){
+          requireThat(type==='application/json','content_type');
+          resolve(chatResult(parse(data),x,ids,parse,decisionValid));
+        }else resolve(result(decode(data,type,ids),x,ids));
       }catch(e){res.destroy();reject(e);}
     });
     req.on('error',reject);

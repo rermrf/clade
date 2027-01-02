@@ -11,7 +11,75 @@ pub const TASK: &str = "Implement shelf normalization in new src/normalize.rs an
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Compatible {
+    pub id: String,
+    pub protocol: String,
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe: Option<bool>,
+}
+impl Compatible {
+    fn accepts(&self, model: &str, route: &str) -> bool {
+        let Some(host) = self
+            .base_url
+            .strip_prefix("https://")
+            .and_then(|s| s.strip_suffix("/v1"))
+        else {
+            return false;
+        };
+        let name = if let Some((name, port)) = host.split_once(':') {
+            if !port
+                .parse::<u16>()
+                .is_ok_and(|n| n > 0 && n != 443 && n.to_string() == port)
+            {
+                return false;
+            }
+            name
+        } else {
+            host
+        };
+        let suffix = match self.protocol.as_str() {
+            "responses" => "/responses",
+            "chat" => "/chat/completions",
+            _ => return false,
+        };
+        self.probe != Some(false)
+            && self.base_url.len() <= 256
+            && route == format!("{}{suffix}", self.base_url)
+            && name.contains('.')
+            && name != "openai.com"
+            && !name.ends_with(".openai.com")
+            && name
+                .rsplit('.')
+                .next()
+                .is_some_and(|s| s.len() >= 2 && s.bytes().all(|c| c.is_ascii_lowercase()))
+            && name.split('.').all(|s| {
+                (1..=63).contains(&s.len())
+                    && !s.starts_with('-')
+                    && !s.ends_with('-')
+                    && s.bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            })
+            && (2..=48).contains(&self.id.len())
+            && self.id.as_bytes()[0].is_ascii_lowercase()
+            && self
+                .id
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+            && !matches!(self.id.as_str(), "openai" | "synthetic" | "offline")
+            && (1..=96).contains(&model.len())
+            && model.as_bytes()[0].is_ascii_alphanumeric()
+            && model
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.:/-".contains(&c))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatible: Option<Compatible>,
     pub schema: u8,
     /// Approval pins the externally verified pricing, tokenizer envelope,
     /// service identity, data handling terms and reconciliation procedure.
@@ -104,6 +172,11 @@ pub fn client_hash() -> String {
     )
 }
 impl Policy {
+    pub fn chat(&self) -> bool {
+        self.compatible
+            .as_ref()
+            .is_some_and(|c| c.protocol == "chat")
+    }
     pub fn hold(&self) -> Result<u64> {
         self.price.charge(&Usage {
             input: self.input,
@@ -133,7 +206,19 @@ impl Policy {
             || p["max_calls"] != 8
             || p["outbound"] != live
             || p["origin"] != if live { "live" } else { "fixture" }
-            || p["provider"] != if live { "openai" } else { "synthetic" }
+            || match &x.compatible {
+                Some(c) => {
+                    !live
+                        || x.total > 500_000
+                        || p["provider"] != c.id
+                        || !c.accepts(&x.model, &x.route)
+                }
+                None => {
+                    p["provider"] != if live { "openai" } else { "synthetic" }
+                        || x.model != MODEL
+                        || x.route != if live { ROUTE } else { "loopback" }
+                }
+            }
             || p["meter"] != METER
             || p["model"] != "responses-v1"
             || p["destination"] != x.route
@@ -142,10 +227,11 @@ impl Policy {
             || p["fee_micros"] != if live { x.total } else { 0 }
             || x.purpose != "experiment"
             || x.tier != "default"
-            || x.model != MODEL
-            || x.route != if live { ROUTE } else { "loopback" }
             || x.client != client_hash()
             || !sha256(&x.suite)
+            || x.identity == x.proxy_key
+            || p["receipt_key"] == x.identity
+            || p["receipt_key"] == x.proxy_key
             || !sha256(&x.proxy_key)
             || x.generation == 0
             || x.port < 1024
@@ -200,6 +286,18 @@ impl Policy {
         body["model"] = json!(self.model);
         body["service_tier"] = json!(self.tier);
         body["max_output_tokens"] = json!(self.output);
+        if self.chat() {
+            let messages = body["input"]
+                .as_array()
+                .ok_or("unsafe_request")?
+                .iter()
+                .map(|v| json!({"role":v["role"],"content":v["content"][0]["text"]}))
+                .collect::<Vec<_>>();
+            let f = &body["text"]["format"];
+            body = json!({"model":self.model,"messages":messages,"max_completion_tokens":self.output,
+                "stream":false,"store":false,"n":1,"service_tier":self.tier,
+                "response_format":{"type":"json_schema","json_schema":{"name":f["name"],"strict":f["strict"],"schema":f["schema"]}}});
+        }
         let bytes = body.to_string();
         // Pinned UTF-8 byte ceiling plus a separately approved protocol envelope.
         if bytes.len() > INPUT || bytes.len() as u64 + 1024 > self.input {

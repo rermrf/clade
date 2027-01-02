@@ -49,17 +49,21 @@ function charge(price, usage) {
   return amount;
 }
 const hold = x => charge(x.price, {input:x.input, output:x.output, cached:0, reasoning:0});
+const {endpoint}=require('./compatible.cjs');
 function checkPolicy(p, contract, live, now=Date.now()) {
   const x=p.experiment;
+  const custom=x?.compatible!==undefined;
+  const route=custom?endpoint(x.compatible,x.model):'https://api.openai.com/v1/responses';
+  requireThat(!custom || (live && x.purpose==='experiment' && x.total<=500000));
   requireThat(x?.schema===1 && x.purpose==='experiment' && p.adapter==='clade.agent.v2'
     && (live?hex(x.terms)&&hex(x.reviewer):!('terms' in x)&&!('reviewer' in x)) && p.model_image===contract.image && x.client===contract.client && p.model==='responses-v1'
     && p.meter==='responses-usage/v1' && !('offline' in p) && p.admission_only===false
     && p.max_calls===8 && p.outbound===live && p.origin===(live?'live':'fixture')
-    && p.provider===(live?'openai':'synthetic') && x.source===(live?'real':'synthetic')
-    && p.destination===x.route && x.route===(live?'https://api.openai.com/v1/responses':'loopback')
-    && x.model==='gpt-4.1-mini-2025-04-14' && x.model===contract.model && x.tier==='default'
+    && p.provider===(custom?x.compatible.id:live?'openai':'synthetic') && x.source===(live?'real':'synthetic')
+    && p.destination===x.route && x.route===(live?route:'loopback')
+    && (custom || (x.model==='gpt-4.1-mini-2025-04-14' && x.model===contract.model)) && x.tier==='default'
     && x.region===p.region && x.retention===p.retention && hex(x.suite) && hex(x.proxy_key)
-    && hex(p.processors) && hex(p.receipt_key) && p.receipt_key!==x.proxy_key
+    && hex(p.processors) && hex(p.receipt_key) && new Set([p.receipt_key,x.proxy_key,x.identity]).size===3
     && x.base?.algorithm==='sha1' && /^[a-f0-9]{40}$/.test(x.base.value)
     && positive(x.port) && x.port>=1024 && x.port<=65535 && positive(x.generation)
     && [x.project,x.identity,x.region,x.retention,x.destruction,x.price.version].every(v=>
@@ -91,6 +95,7 @@ function approve(dir, policy, contract, live) {
     const terms=JSON.parse(raw);
     requireThat(sha(raw)===x.terms && terms.model===x.model && terms.tier===x.tier
       && terms.identity===x.identity && terms.project===x.project && equal(x.price,terms.price)
+      && (!x.compatible || (equal(terms.compatible,x.compatible) && hex(terms.protocol_evidence)))
       && terms.endpoint===x.route && positive(terms.until) && terms.until>=p.expires_ms && terms.max_output_tokens===x.output
       && terms.envelope_bytes===24576 && terms.extra_tokens<=1024 && positive(terms.extra_tokens)
       && terms.tokens_per_byte===1 && terms.usage==='responses-usage/v1'

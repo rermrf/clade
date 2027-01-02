@@ -109,12 +109,18 @@ pub(super) fn validate(mark: &Value, receipt: &Value, output: usize) -> Result<V
             && ["request", "response"]
                 .iter()
                 .all(|k| v2::id(&f[*k]).is_ok())
-            && key(&f["response"])?.starts_with("resp_")
+            && (p.chat() || key(&f["response"])?.starts_with("resp_"))
             && (f["status"] == "discarded"
                 || (f["status"] == "completed"
                     && usage.output > 0
                     && output > 0
-                    && v2::id(&f["item"]).is_ok_and(|i| i.starts_with("msg_")))),
+                    && v2::id(&f["item"]).is_ok_and(|i| {
+                        if p.chat() {
+                            i == "choice_0"
+                        } else {
+                            i.starts_with("msg_")
+                        }
+                    }))),
         "invalid_receipt",
     )?;
     agent::verify(
