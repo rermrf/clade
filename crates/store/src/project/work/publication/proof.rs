@@ -182,6 +182,33 @@ impl State {
                 )?;
                 blocking |= review["decision"] == "blocked";
             }
+            if self.dev["scope"]["model_permit"]["experiment"]["source"] == "real" {
+                use ring::signature::{ED25519, UnparsedPublicKey};
+                let raw = |v: &Value, n: usize| -> Result<Vec<u8>> {
+                    let s = text(v)?;
+                    require(s.is_ascii() && s.len() == n * 2, "missing_review")?;
+                    (0..n)
+                        .map(|i| {
+                            u8::from_str_radix(&s[2 * i..2 * i + 2], 16)
+                                .map_err(|_| invalid("missing_review"))
+                        })
+                        .collect()
+                };
+                let public = raw(
+                    &self.dev["scope"]["model_permit"]["experiment"]["reviewer"],
+                    32,
+                )?;
+                let sig = raw(&proof["review_signature"], 64)?;
+                let files=observations.iter().map(|o|json!({"path":o["path"],"sha256":o["sha256"],
+                    "offset":o["offset"],"decision":o["decision"],"note":proof["logs"][o["path"].as_str().unwrap_or_default()]})).collect::<Vec<_>>();
+                let signed = json!({"request_digest":proof["request_digest"],"session":proof["session"],"principal":principal,"head":proof["head"],"files":files});
+                UnparsedPublicKey::new(&ED25519, public)
+                    .verify(
+                        &canonical("experiment_review", &signed).map_err(invalid)?,
+                        &sig,
+                    )
+                    .map_err(|_| invalid("missing_review"))?;
+            }
             return Ok(
                 json!({"blocking":blocking,"reviewer":principal,"session":proof["session"],"observations":observations,"proof":sum("review_proof",&reply)?}),
             );
@@ -191,6 +218,13 @@ impl State {
         let processor_log = if let Some(suite) = &self.profile.body.selected.toolchain.processors {
             use clade_engine::project::processor::{CheckGrant, Observation};
             let grant: CheckGrant = decode(request["verification_grant"].clone())?;
+            if let Some(digest) = &grant.black_box {
+                require(
+                    proof["black_box"] == *digest
+                        && self.dev["scope"]["model_permit"]["experiment"]["suite"] == *digest,
+                    "wrong_check_suite",
+                )?;
+            }
             let observed: Observation =
                 decode(proof["observation"].clone()).map_err(|_| invalid("missing_observation"))?;
             let log = proof["processor_log_hex"]
@@ -212,6 +246,12 @@ impl State {
                         .map_err(|_| invalid("invalid_provenance"))
                 })
                 .collect::<Result<Vec<_>>>()?;
+            if grant.black_box.is_some() {
+                require(
+                    clade_engine::device::context::agent::v2::experiment::suite_ran(&raw, true),
+                    "black_box_missing",
+                )?;
+            }
             clade_engine::project::processor::LogHeader::validate(
                 &raw,
                 &observed,

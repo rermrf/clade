@@ -112,7 +112,8 @@ impl Client {
         deadline: Instant,
     ) -> Result<(EventId, Value)> {
         exchange(self.native, command, deadline, |msg| {
-            self.send_message(msg, Some(deadline))
+            let dispatch = matches!(&msg.command, Operation::Agent{step,..} if matches!(step.as_ref(), clade_engine::device::context::agent::Step::Dispatch{..}));
+            self.send_message(msg, Some(deadline), dispatch)
         })
     }
 

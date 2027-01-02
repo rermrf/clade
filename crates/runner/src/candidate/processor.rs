@@ -171,6 +171,13 @@ impl Session<'_> {
         };
         use clade_engine::device::context::agent::{self, v2};
         let codex = std::env::var("CLADE_AGENT_ADAPTER").as_deref() == Ok(v2::PROTOCOL);
+        if codex
+            && self.client.experiment
+            && observation.reason == Reason::Pass
+            && !v2::experiment::suite_ran(&result.log, false)
+        {
+            return Err("protected_check_missing");
+        }
         let location = if codex && observation.reason == Reason::CompileFailed {
             v2::Location::extract(&result.log, files)
         } else {
@@ -579,8 +586,23 @@ impl IndependentCheck<'_> {
         root: &Path,
         host: &str,
         service_key: &[u8],
+        authorized: impl FnMut() -> bool,
+    ) -> Result<Observation> {
+        self.verify_with_suite(repo, root, host, service_key, None, authorized)
+            .await
+    }
+    pub async fn verify_with_suite(
+        &self,
+        repo: &Path,
+        root: &Path,
+        host: &str,
+        service_key: &[u8],
+        external: Option<&str>,
         mut authorized: impl FnMut() -> bool,
     ) -> Result<Observation> {
+        if external.map(|text| hash(text.as_bytes())) != self.authorization.black_box {
+            return Err("invalid_suite");
+        }
         let clock = || {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -630,7 +652,7 @@ impl IndependentCheck<'_> {
         }
         Container::require_pool(suite.verify.recipe, &suite.verify.image_digest)?;
         let instance = uuid::Uuid::new_v4().to_string();
-        let tree = step(
+        let mut tree = step(
             until,
             checkout::Snapshot::export(repo, root, &instance, self.plan, &[], Some(grant)),
         )
@@ -638,6 +660,13 @@ impl IndependentCheck<'_> {
         if tree.manifest()? != self.manifest {
             return Err("input_mismatch");
         }
+        if let Some(source) = external {
+            if suite.verify.recipe != clade_engine::project::processor::Recipe::RustWorkspace {
+                return Err("invalid_suite");
+            }
+            tree.add_black_box(source)?;
+        }
+        let verification_manifest = tree.manifest()?;
         // Durable, private verifier spool. A lost acknowledgement is never a second launch.
         if !authorized() || clock()? >= grant.deadline_ms {
             return Err("stale_verification");
@@ -667,13 +696,18 @@ impl IndependentCheck<'_> {
         )
         .await?;
         if !authorized()
-            || tree.manifest()? != self.manifest
+            || tree.manifest()? != verification_manifest
             || Instant::now() >= until
             || clock()? >= grant.deadline_ms
         {
             return Err("stale_verification");
         }
         save_log(&self.ledger.root, &log_ref, &output.log)?;
+        if external.is_some()
+            && !clade_engine::device::context::agent::v2::experiment::suite_ran(&output.log, true)
+        {
+            return Err("black_box_missing");
+        }
         if clock()? >= grant.deadline_ms || Instant::now() >= until {
             return Err("stale_verification");
         }

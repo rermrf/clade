@@ -40,6 +40,14 @@ function receipt(r){
       verdict:'pass',log_ref:o.log_ref,log_sha256:o.log_sha256,elapsed_ms:o.ended-o.started};
     const evidence={kind:'evidence',schema:2,workspace:'library',repo_id:'local-books',origin:'fixture',rev:1,id:intent,
       body:{...r.inputs,issuer:r.issuer,started_ms:r.started_ms,finished_ms:o.ended,valid_until_ms:Math.min(o.ended+300000,r.expires_ms),results:[result]}};
+    if(r.verification_grant.black_box){
+      const checker=require('../../infra/a6/checker.cjs');
+      const fields=checker.evidence(r,{observation:o,processor_log_hex:log},{workspace:'library',repo_id:'local-books',origin:'fixture'});
+      const fault=fs.readFileSync('fault','utf8');
+      if(fault==='missing')fields.processor_log_hex='';
+      if(fault==='self')fields.observation.processor=r.processors.test;
+      return checker.receipt(r,fields,keys.VERIFY_PROOF);
+    }
     body.statement=digest('evidence',evidence);
     body.attestation=intent;evidence.body.attestation_ref=intent;
     body.evidence=evidence;body.observation=o;body.processor_log_hex=log;

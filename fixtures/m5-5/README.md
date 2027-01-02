@@ -258,7 +258,8 @@ foreach ($case in 'lost','stop','refused','limited','slow','tool') {
 
 - 镜像 ID 第一个须为 `sha256:ea3a10ef176087c7d1edb1527d2ef5e0096f5e6b0716aba30648d7b4aacbef44`，第二个须与 `$rust` 相同。版本或脚本变更须按[验收记录](../../docs/changes/clade-m5-5/plan.md#g55-record)重新核实二进制、两套 Schema 和隔离回显。设备协议仍为 `clade.device.v3`。仅显式登记 `clade.agent.v2`、同版签署、激活并持有单独许可的试验单可认领。审批页须显示合成回复、本机回环、不保留正文、4096 字节输出、0 USD 和无交付资格。
 - `-CodexOffline` 用货架微仓核 `PASS: G5.5 offline sealed`、八次合成请求、三次 Cargo 观察和 `PASS independent H=`。脚本答案只存在于[隔离对端](../../tests/browser/offline-codex.cjs)，检查器按源码策略给出可否决意见。该结果不证明自主开发、真实独立代码审查或 L1/L2。`-CodexHandoff` 改用单页小样，须见 `local-rehearsal`、两代累计六次调用和两次自测。本机两设备共用一个引擎。只有另获 B0 授权后才可走专用的双引擎入口并核实两端真实容器及 `docker-peer`，禁止继承以前的特权授权。
-- 故障组先核已预占但未发送时的撤权与换代，再分别注入丢回复、受控停止、认证失败、无签名限流、慢分片或有签名的伪工具结果。只核对原调用，禁止重发或产生候选。一次发送标记仅代表可能发送，实际到达数由回环对端独立记录。真实服务、账户计费及真实模型推理均未接通。
+- A6 另用 `powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -AgentHandoff -CodexOffline -CodexExperiment -RustImage $rust`。检查 `PASS A6 synthetic audit`、八次回环请求、真实 Cargo 三类结果、唯一封存和独立隐藏测试。另在默认 workspace 构建后运行 `node --test tests/browser/a6.test.cjs`。真实提供方请求构造可离线核对，HTTP 由本机替身响应。准入和真实试验的身份、账本、工作单及停止条件见 [A6 操作说明](../../docs/changes/clade-m5-5/a6-readiness.md)。不要把真实密钥交给这些测试。
+- 故障组先核已预占但未发送时的撤权与换代，再分别注入丢回复、受控停止、认证失败、无签名限流、慢分片或有签名的伪工具结果。只核对原调用，禁止重发或产生候选。一次发送标记仅代表可能发送，实际到达数由回环对端独立记录。这一组只运行旧离线许可，不访问真实账户或服务。
 - 中断时立即停新认领、披露与采纳。保全原许可、独立校验材料、工作单、备份和事件，按原 Fence、调用号与摘要查证。输入回放只回摘要，结果丢 ACK 用 `lookup`，封存丢 ACK 核原引用。旧代关闭后，无发送标记可在锁内记 `not_sent`。已有标记时只认原 `codex_observed` 或独立签名导出 `observed-<body_sha256>.json`，只核销未采纳的已执行事实。缺证明、冲突或只收到 429 时保持冻结，不能重签绕开。
 - 结束时查本次项目、容器、卷、网络和设备根目录，失败现场须先核归属、无在途且证据已保全。禁止按名称前缀批量清理。回退先冻结新版任务并核清未决，保留 v13 原库和 v2 审计。旧客户端只能处理原协议的任务，不能接管 v2 或重发原调用。专用镜像保留。
 

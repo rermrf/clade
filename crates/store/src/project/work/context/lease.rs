@@ -50,7 +50,9 @@ impl Context<'_, '_> {
         let expires = decode::<i64>(b["expires_at"].clone())?.min(start + seconds * 1000);
         if agent::codex::enabled(&b["scope"]) {
             let scope = &b["scope"];
-            let profile = &scope["model_permit"]["offline"]["profile"];
+            let profile = clade_engine::device::context::agent::v2::experiment::profile(
+                &scope["model_permit"],
+            );
             let n = clade_engine::device::context::agent::v2::rounds(
                 decode(profile["reads"].clone())?,
                 decode(profile["edits"].clone())?,

@@ -360,8 +360,10 @@ impl Client {
                     .ok_or("invalid_grant")?
                     .min(30000),
             );
+        let mut negotiated = self.clone();
+        negotiated.experiment = self.agent && grant["model_permit"]["experiment"].is_object();
         let mut session = Session {
-            client: self,
+            client: &negotiated,
             host,
             fence,
             until,

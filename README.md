@@ -2,9 +2,9 @@
 
 Clade 是一个 Rust 2024 workspace。基于 [RFC](docs/Clade-Rust-RFC.md) 的 M0–M5，M5.5.1 新增了非 CSV 需求、设计和计划的草稿读写。已有执行和交付流程仍使用原有审批与验证契约。阶段记录见[实施计划](docs/changes/clade/plan.md)。
 
-## M5.5.G5.5 Codex 离线实验
+## M5.5.G5.5 Codex 自主开发实验
 
-用固定版本的真实 Codex App Server 和本机合成回复，在隔离 Rust 微仓中演练读取、局部编辑、失败诊断、复测、Diff 确认与封存。默认关闭，实验没有外部模型通道或交付资格。参见[复验命令与故障恢复](fixtures/m5-5/README.md#codex-offline)和[正式双引擎 B0 记录](docs/changes/clade-m5-5/plan.md#g55-b0)。离线 A1–A5 已完成。[真实推理 A6](docs/changes/clade-m5-5/a6-readiness.md) 待验证，尚缺真实提供方接入与独立授权。
+用固定版本的真实 Codex App Server 和本机合成回复，在隔离 Rust 微仓中演练读取、局部编辑、失败诊断、复测、Diff 确认与封存。默认关闭，实验没有外部模型通道或交付资格。参见[复验命令与故障恢复](fixtures/m5-5/README.md#codex-offline)和[正式双引擎 B0 记录](docs/changes/clade-m5-5/plan.md#g55-b0)。离线 A1–A5 已完成。[A6 启动与对账](docs/changes/clade-m5-5/a6-readiness.md)说明了单独的 OpenAI Responses 网关、双授权、费用预占与盲样实验。已完成无费联调，真实出站默认关闭。真实推理、自主修复和人工审查仍待独立授权与验证。
 
 ## M5.5.G5 服务契约
 

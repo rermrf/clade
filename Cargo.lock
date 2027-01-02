@@ -420,6 +420,7 @@ dependencies = [
  "clade-engine",
  "hmac",
  "postgres",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

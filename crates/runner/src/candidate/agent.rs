@@ -244,23 +244,19 @@ impl Session<'_> {
             .ok_or("invalid_processors")?;
         let permit = &grant["model_permit"];
         let codex = permit["adapter"] == v2::PROTOCOL;
-        let id = clade_engine::project::digest_version(
-            if codex {
-                "codex_permit"
-            } else {
-                "model_permit"
-            },
-            permit,
-            2,
-        )?;
+        let id = clade_engine::project::digest_version(v2::experiment::domain(permit), permit, 2)?;
         if grant["model_policy_ref"] != id
             || std::env::var("CLADE_MODEL_PERMIT").as_deref() != Ok(&id)
             || permit["origin"] != grant["origin"]
             || permit["model_image"] != plan.model_image
-            || permit["outbound"] != false
-            || permit["fee_micros"] != 0
+            || (permit.get("experiment").is_none()
+                && (permit["outbound"] != false || permit["fee_micros"] != 0))
+            || (permit.get("experiment").is_some()
+                && (v2::experiment::Policy::parse(permit).is_err()
+                    || plan.model_image != v2::IMAGE))
             || (!codex && permit["adapter"] != agent::PROTOCOL)
             || (codex
+                && permit.get("experiment").is_none()
                 && (permit["offline"]["profile"]
                     != v2::contract(permit["offline"]["profile"]["handoff"] == true)
                     || permit["origin"] != "fixture"
@@ -275,7 +271,7 @@ impl Session<'_> {
         let (thread, probe) = if codex {
             (
                 uuid::Uuid::new_v4().to_string().try_into()?,
-                v2::probe(&grant["origin"], &permit["offline"]["profile"]),
+                v2::probe(&grant["origin"], &v2::experiment::profile(permit)),
             )
         } else {
             let (raw,_)=self.execute(&plan.model_image,None,json!({"method":"initialize","protocol":agent::PROTOCOL,"admission_only":admission_only}).to_string().as_bytes(),Some(suite)).await?;

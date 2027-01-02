@@ -1,80 +1,253 @@
-# M5.5.G5.5-A6 · 真实 Codex 微仓实验准入清单
+# M5.5.G5.5-A6 · 独立 Rust 盲样启动与对账
 
-2027-01-01 · **当前判定为禁止发送。** 这份清单用于[唯一实施计划的 A6](plan.md#g55-live)，按[规格 §12](spec.md#autonomy)和[审计 E11–E16](../clade-codex-autonomy/research.md)执行。A6 待验证，未登录、未发送真实请求、未计费。B0 只授权双引擎离线试验，不授予 A6 权限。此处的勾选项须由对应责任人逐项留证，缺一项就停。不要在 Git、工单、聊天或命令行写入密钥。
+2027-01-02 · [唯一实施计划及记录](plan.md#g55-live) · [spec/3 §12](spec.md#autonomy) · [实验 X1–X6](../clade-codex-autonomy/research.md)
 
-## 1. 现在可以执行的零调用核对
+**当前真实出站关闭，授权金额为零。** 已实现固定 OpenAI Responses 出口、真实形状的无费预检、工作单接入、独立审查及冷验接口。本机验证的是合成推理、真实 Codex App Server 和真实隔离 Rust。没有试发或核价探测。A6 仍待验证。禁止直接运行下面标为需授权的部分。工程复验的[快照和边界](plan.md#g55-live)涵盖离线工作单、真实请求选项及独立服务回环签名否决。尚未跑通真实身份下的端到端调用、审批、人工签发和核账。B0 已用毕，实验不需要 GitHub、外部 CI、部署、DinD 或个人模型账户。
 
-在仓库根目录使用锁定的本地 Cargo 缓存。以下命令不启动付费服务、不加载模型账户。记录 HEAD、工作区差异、测试结果与[离线验收快照](plan.md#g55-b0)的适用关系。确认 `-p clade-store --test service` 确实运行了计量测试。
+## 1. 无费复验与身份分隔
+
+在受信专机使用 Node 24.10.0（内置 node:sqlite，实验性 API）、Git、已锁 Rust 工具链、离线镜像及已准备的 [G2 环境](../../../fixtures/m5-5/processors/README.md)。以下命令从仓库根目录启动，使用不带个人账户、代理、Node 预加载或额外证书的干净环境。不要通过管道或日志打印密钥。PowerShell 例子用绝对路径。遇非零退出立即停止。
 
 ```powershell
-git rev-parse HEAD
-git status --short
-cargo test --locked --offline -p clade-store --test service
-if ($LASTEXITCODE) { throw 'service contracts' }
-cargo test --locked --offline -p clade-engine --lib device::context::agent::v2
-if ($LASTEXITCODE) { throw 'action contract' }
-cargo test --locked --offline -p clade-runner --lib codex::isolated
-if ($LASTEXITCODE) { throw 'thread isolation' }
-rg -n 'Origin::Fixture|outbound|fee_micros|offline-bytes' crates/store/src/project/work/scope.rs
-rg -n 'requires_openai_auth|synthetic|clade-local' crates/engine/src/device/context/agent/v2.rs
-rg -n 'Origin::Live|fn reserve|fn dispatch|fn settle' crates/store/src/service/meter.rs
+cargo build --workspace --locked --offline
+node --test tests/browser/a6.test.cjs
+$env:DOCKER_CONTEXT = 'kiri'
+$env:CLADE_TEST_IMAGE = '786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a'
+$rust = 'sha256:' + $env:CLADE_TEST_IMAGE
+docker image inspect --format '{{.Id}}' clade-executor:0.180.0 $rust
+powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -AgentHandoff -CodexOffline -CodexExperiment -RustImage $rust
 ```
 
-当前预期是离线测试通过，真实通道仍被拒绝。需要重验协议时按[隔离操作说明](../../../fixtures/m5-5/README.md#codex-offline)运行无上游对端。不得向这些命令添加密钥来尝试解锁。
+上面最后一条命令只启动一次性 PostgreSQL、虚拟 WebAuthn、无上游模拟 HTTP、真实 0.180.0 和 G2 非特权容器。模拟对端在 [tests/browser](../../../tests/browser/a6-provider.cjs)，无真实密钥、无出站资格。其轮次、错误和用量都是测试向量。独立冷验运行实际 [experiment-verify](../../../crates/runner/src/experiment.rs)，评审为源码策略。核对 [A5 历史复验](../../../fixtures/m5-5/README.md#codex-offline)时去掉 -CodexExperiment。任何真实实验环境不得加载 tests 下的脚本或生成的答案。
 
-| 核对点 | 现有实现 | A6 缺口 |
-|---|---|---|
-| 客户端与服务 | [真实 App Server](../../../crates/runner/src/codex/isolated.rs) 在干净环境运行。[固定配置](../../../crates/engine/src/device/context/agent/v2.rs) 只用 `clade-local`、回环 Responses、禁重试、无工具。[合成对端](../../../tests/browser/offline-codex.cjs) 按轮次给预设动作 | 合规提供方适配、受信出口、可确认的实际身份、终态及用量。现有回环 SSE、进程终态和宿主见证均不能证明真实推理 |
-| 许可和费用 | [工作单](../../../crates/store/src/project/work/scope.rs) 限 v2 为 `fixture`，不出站、零费用。[处理器](../../../crates/engine/src/project/processor.rs)、[控制端](../../../crates/store/src/project/work/context/agent.rs)、[宿主](../../../crates/runner/src/candidate/agent.rs) 还有独立限制 | 增加独立版本的 `live + experiment + local` 权限、签署、展示、再校验和真实计量。不能就地放开 fixture、修改旧许可或把 `CLADE_LIVE_MODEL_IMAGE` 预检当作推理授权 |
-| 计量与未决 | [G5 契约](../../../crates/engine/src/project/service/inference.rs) 定义真实身份、价格、调用与账单。[隔离账本](../../../crates/store/src/service/meter.rs) 实现逐次预占、共享余额、标记、核对及去重结算，`Meter::tx` 拒绝 Live。[v2 实际执行链](../../../crates/store/src/project/work/context/agent/codex.rs) 预留轮次、动作、字节、时间及零费用，验证代理证明，未决冻结 | G5 账本没有连接真实工作单及提供方。需核准最终 Responses 字节与计量单位、动态草稿/诊断披露策略、真实余额与用量证据、原请求查证和恢复水位。合成 ID、`byte-bound-v1` 及本机签名导出不能充当真实账单 |
-| 独立角色 | [离线检查器](../../../tests/browser/processor-checker.cjs) 从 H 逐文件检查源策略，另走 G2 干净冷验 | 独立人员全新只读评审和另一验证者的受保护黑盒、身份、签发与查证。实验件不得转正式资格，不需要 GitHub、外部 CI 或部署 |
-
-## 2. 认证与配置交接
-
-重新从固定 0.180.0 二进制离线导出的 v2 稳定 Schema 的 `LoginAccountParams` 可见 `apiKey`、`chatgpt` 浏览器登录、`chatgptDeviceCode` 设备码。`chatgptAuthTokens` 标注内部专用。见[官方固定版本定义](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/app-server-protocol/src/protocol/v2/account.rs#L78-L128)。**Clade 此路径当前支持的正式认证方式为零**，没有接入 `account/login/start`，也没有接入独立 OpenAI API 项目。未在线核验模型可用性、组织权限或报价。
-
-首选方案是管理员为这一个实验提供独立 OpenAI API 项目及最小权限服务身份，在受信代理内部解析密钥托管引用，代理负责唯一获准的 TLS 请求。Codex、设备、仓库、浏览器和编译容器都不持有提供方密钥。不能复用个人 `CODEX_HOME`、转发登录态，或把个人订阅当作 API 额度。若另选官方交互登录，需另验组织授权、逐次限额、费用上界、独立用量查证及隔离条件，未满足时不准入。
-
-- [ ] **管理员**交付非模拟实验安装、工作区、微仓身份和原生 B、单号、限期、撤权代次、专属对象空间和凭据引用。登记准确的提供方、项目、模型版本、服务层、固定域名/路径、TLS 身份、处理地区、留存/销毁承诺、速率、余额和有效价格版本。核实模型实际支持结构化动作、强制输出上限及所需响应事件。`store=false` 不证明零保留。
-- [ ] **运行方**冻结客户端和两套 Schema、动作 Schema、控制端和代理构建、无工具配置、模型与 Rust 镜像、Cargo.lock、处理器、C/R/W 投影、独立签发身份及恢复方案。提供隔离数据库、受信代理与持久计量账、可信时钟、项目总限额、只读查证通道、独立审查与冷验环境。代理只能访问批准的模型路由，不得访问 Git 或交付服务。
-- [ ] **配置核对**参考[设备操作说明](../../../fixtures/m5-5/agent/README.md)。已有 `CLADE_AGENT_ADAPTER`、`CLADE_MODEL_IMAGE`、`CLADE_TEST_IMAGE`、`CLADE_PROCESSORS_DIGEST`、`CLADE_MODEL_PERMIT` 选择离线能力。控制端的 `CLADE_MODEL_PERMITS` 保存批准材料，`CLADE_MODEL_RECEIPT_KEY` 用于宿主见证，代理验签材料另置。现有设备端点、令牌、根目录和 Docker 端点只归受信宿主。**尚无可用的 A6 环境变量或启动命令**。设置 `OPENAI_API_KEY`、替换 URL 或开启旧预检都不能合法调用真实提供方。未来只在代理侧解析专属凭据引用，另签适配版本及完整参数。
-- [ ] **授权人**分别批准 B1 与 B2。B1 覆盖独立副本、冻结任务和验收包、三审与 WebAuthn、独立复核和独立验证席位、物化和取证期限。B2 明示只对该 B、工作单和开发范围允许真实推理，绑定上面的身份及参数、披露白名单、单次与总费用、币种、限时、停机权和核账人。开发包先绑定许可引用，独立授权再绑定开发包和 scope 摘要。若复核也用模型，另签角色、数据和额度。
-
-## 3. 先补实现并离线复验
-
-以下各项当前均不得靠提供 API Key 代替。每项由实现者出具版本和正反例，独立复核后才可进入授权核对。
-
-- [ ] **新增真实试验入口。** 将 G5 的服务绑定、真实许可、授权代次和审批披露贯通到登记、激活、认领、每次发送、采纳与接管。保留旧协议硬拒绝，实验用途不得产生托管资格。测试错 B、错模型、过期、撤权、超价、跨工作区和 fixture 冒用全部零出站。不得通过通用 Shell、自由参数、真实令牌注入设备来实现。
-- [ ] **实现唯一受信出口。** 在 Clade 控制边界外接合规代理或实现对应适配。仅一条固定 TLS 路由。真实 App Server 仍用空目录、空工具、临时新线程、每次一个 turn，原始请求由代理按签定规则重新构造，禁止附加历史、缓存键、工具、文件、重定向、自动重试和备用模型。适配真实 SSE 分片、事件 ID 和错误语义。只接受唯一且完整的成功终态与核验后的单个动作。真实提供方 ID 必须来自原响应，不能用本地调用号拼接。错误、拒答或超时只入账，不得采纳。中断请求、ACK、进程退出、上游终态和结算分别留证。
-- [ ] **实现披露核验。** 只允许当前微仓 B 与获批任务。模型读取 R、编译输入 C、写入 W、允许出域四份范围分别签定。W 只有修改 `src/lib.rs` 和新增 `src/normalize.rs`。首帧只放目标、成功条件、强制材料、只读索引及预算。按请求才发 `src/types.rs`、可选规范章节或当前稿片段。绑定 Fence、稿次、前像、区间和摘要。仅发送已批准的诊断结构和净 Diff 页，拦截 C−R、隐藏断言、原始日志、绝对路径、仓库元数据和未授权片段。每次在最终请求上复算有序组成、正文摘要、工具空集和上下限。计量记录只保留受控引用及必要脱敏事实。用哨兵和篡改样本核实际出口，缺一项不可发送。
-- [ ] **实现真实费用和只读查证。** 对接实际路由、使用明细、项目额度和独立对账材料，证明能按原 ID 和摘要查证。G5 的静态材料引用、价格和处理规则须覆盖逐轮动态选片、稿件、诊断和最终请求，不能直接把本地字节视为账单。按工作单、共享账户及调用串行化。原子预占并提交发送标记后，只有胜出者可发一次。原 ID 重放只查账，异摘要拒绝。先记独立观察再考虑采纳，结算按实际请求去重。撤权、失租或取消后仍保留只读查证权。
-- [ ] **演练停机。** 未标记且可证从未交付时，封死发送权后才可核销。已标记或历史不全一律冻结上界和新调用，按原代理与提供方事实只查证。断线、429、404、无 turn ID、无回执、超时、撤权、缺用量都不能证明零执行或零费用。执行已确认与费用已确认分别记账。已确认未执行须有永久不生效的终局证据。任何情况下都不重发旧请求。无独立核对途径时拒绝准入，不能依赖聚合账单推断单次调用。用无费对端覆盖重启、备份落后、冲突、迟到、停机与换代。变更影响 A5 适用性时先重跑对应离线项，涉及双引擎需另获授权。
-- [ ] **接通独立取证。** 独立审查者逐文件从 H 读取，记录位置、摘要、发现和可否决结论。另一身份只从 B 和唯一封存件重建，校验单父 H、T、D 和验收包摘要，从 H 干净冷验并运行外置隐藏黑盒，在作业外签发可核实结果。需覆盖缺对象、错父、自测代签、错套件与缺日志。测试脚本的源码策略不能代替真实审查。
-
-## 4. 容量与费用签前表
-
-**本机样本余量为零轮、零次自测。** [同链实测](plan.md#g55-record)用 8 次合成请求、3 次修改自测和 1 页差异。最终请求总输入 85,766 **字节**，单次最大 11,848 字节。已有计数器中的 `tokens` 在这条路径按字节累计。剩余字节、动作和时间都不能换取第九次请求。现有出站包 24,576 字节、动作 4,096 字节、处理器每轮另预留 16,384 字节，均不等于真实 token 数。当前合成路由里的 `max_output_tokens=4096` 也没有证明付费端会强制执行。
-
-- [ ] **建议按一张单、一个盲样、一个在途调用批准。** 目标 6 次推理，硬上限 8 次，最多 3 次 G2 自测、1 次独立冷验、目标 1–2 页。以 `r + e + 1 + p` 检查下界，r 是取片动作轮数，e 是修改自测轮数，p 是 Diff 页数。例如 2 次取片、2 次修改、请求差异和 1 页确认需 6 轮，余 2 轮供额外读取、修复或分页共享。2 次取片、3 次修改、3 页就要 9 轮，拒绝。此计算只作容量预检，不向模型注入动作顺序。
-- [ ] **建议的试验预算草案**为每次至多 8,192 输入 token、2,048 输出 token（含计费推理），整单至多 65,536 输入、16,384 输出 token，且保持动作字节上限。此数是拟议硬限，未测量真实模型用量。用获准分词器或经验证的保守上界，对完整请求、系统包装、Schema、最大选片、转义、诊断和改后 Diff 离线验证。核实际上下文窗、模型输出硬限、RPM/TPM、资源和截止。若只能以字节为保守上界、不能证明这些 token 限制，或上限与模型不兼容，先缩小样本或重算重签，禁止试发探测。不得套用离线样本 9 秒单步、180 秒整单作为真实服务延迟保证。
-- [ ] **填入经核准的费率。** 留存报价引用、精确模型/服务层、币种、计费最小单位、有效时间和附加项。按[价格计算](../../../crates/engine/src/project/service/inference.rs#L19)，令 U、K、O 为每百万未缓存输入、缓存输入、输出 token 的价格（统一折算成最小单位），F 为单请求最大附加费。仅在 K ≤ U 且各项有界时，单次上限 `C = ceil((8192 × U + 2048 × O) / 1000000) + F`，整单上限 `8 × C`。有阶梯、最低收费或分项取整时按真实更严规则重新算上界。缺价格、币种、硬上限或独立授权金额时可执行费用为零。不得用订阅 credits 代替 API 账单。
-- [ ] **逐次核对。** 每次预占最坏未缓存输入、最大输出与附加费。每个请求实结按 `(输入 − 缓存) × U + 缓存 × K + 输出 × O` 除以百万并按约定取整加实际附加费。推理子项已含于输出时不再另加。不得重复累加客户端 total。每轮重算工作单跨代及共享项目剩余量，并预留最终 Diff、冷验、核对和清理。缺余量时先停，不补发、不跳页、不自动放宽。需要再做一次实验时另批独立额度，不继承旧调用权。
-
-## 5. 获准后的执行与判定
-
-**本轮停在准入准备。** 下面仅列将来在人、环境、实现、B1/B2 和同版离线证据全部齐备后要执行的验收步骤。新的真实入口交付前没有可运行的真实实验命令。
-
-1. 冻结两份独立、无私人数据的 Rust 2024 货架微仓盲样，锁文件、类型或边界规则和验收包单独封存。由独立人员抽选一份并登记原生 B。禁止把离线脚本、录制响应、预制补丁、候选摘要、错误修复映射或指定步骤装入真实服务。复核进程清单、镜像来源、实际路由与模型所见材料。按行为验收，不要求复制某份参考实现。
-2. 从空白工作单登记、三审、WebAuthn、独立授权、激活和认领。X1 核身份、时限、单在途、无工具无挂载、只允许受信代理出站。X2 核模型自己请求初始未给的授权源码及章节，对照实际发放、外发、回执和消费。索引命中不计已读。
-3. X3 按 `B → Fence → 逻辑会话 → call_id → 物理 thread/turn/item → 真实请求/响应 → 动作 → 稿次 → invocation` 逐次核对。由独立代理观察原回复并签摘要，控制端重算局部编辑及前像，排除脚本代改。真实编译失败须可追到受限诊断实际进入下一请求、模型自行修改对应稿和复测通过。若有测试失败另列修复链。首稿即过只记正向结果，缺编译失败链不能通过 A6。不得人为注错或拼接样本，另一次盲样需独立审批。
-4. X4 核最终同稿通过、每页真实 Diff 内容、最后确认、两个授权路径和唯一 ChangeSet。X5 先核备份恢复及无租约，再清除专用设备目录，由独立角色按上节重建、评审和冷验。X6 复用同版离线故障证据，真实调用仅核实际异常和费用，不主动注入故障。任何未决、超差、阻断发现或未清理资源都要单列。
-5. 实验管理员复核所有请求的身份、次数、回执、费用和终局，停用本次权限，按批准策略保留摘要与证明，回收临时身份、会话和执行资源。只有同一任务的 X1–X5 全过、X6 适用、无未决及独立复核通过，才能按[验收矩阵](spec.md#autonomy-acceptance)判定 A6。A6 不计入正式 L1/L2。
-
-**授权记录最小字段**　只存引用和限额，不存凭据或源码。未填项一律阻断。
-
-| 记录 | 待核签内容 |
+| 身份 | 配置及边界 |
 |---|---|
-| B1 | 隔离安装、工作区/仓库/单号、盲样与 B、处理器与验收包摘要、角色分离、审查和独立验证席位、授权人与有效期 |
-| B2 披露 | `live / experiment / local`、开发范围摘要、许可与撤销代次、准确提供方/项目/模型/服务层、代理与 TLS 路由、允许类别与引用、处理地区、保留与销毁 |
-| B2 消费 | 计量器、价格版本/币种/期限、逐次与累计请求及 token 上限、金额上限、速率、执行资源、停机权、只读查证和费用核对责任人 |
-| 放行凭证 | 适用快照与 A5 证据、独立审查结论、真实接入的无费故障与权限复验、三审和 WebAuthn、单独授权记录、签前剩余额度 |
+| 专用管理员和控制端 | 独立非模拟 PostgreSQL、无 simulation / delivery-lab 的默认构建、WebAuthn、可信时钟、仓外授权根和完整原生 Git 基线。数据库设置 CLADE_PG_USER、CLADE_PG_DATABASE、CLADE_PG_PORT、CLADE_PG_PASSWORD、CLADE_WORKSPACE。CLADE_WEB_PORT 默认 7310。使用机密注入。不给浏览器或项目数据库所有者以外的进程数据库凭据 |
+| 推理网关 | 仅网关服务账号可读 CLADE_A6_PROJECT_KEY_FILE 指向的绝对路径。独立 OpenAI API 项目专用服务身份，最小 Responses 创建权限，项目没有其他计费使用者。仅接受 sk-proj- 前缀的独立项目密钥。原始 ASCII 项目密钥指纹须与已签 identity 一致，其他前缀或认证协议直接拒绝。网关只发一次 TLS POST 到 https://api.openai.com/v1/responses ，固定主机、系统信任边界、项目头、模型、服务层，无代理、跳转、自动重试和切换。主机另做目的地出站隔离。禁止读取个人 CODEX_HOME、环境 API Key 或登录态。官方浏览器、设备码、ChatGPT 登录和个人订阅在此路径均未接入 |
+| 受信设备宿主 | 只给本机设备令牌、G2 登记镜像、设备私有根、Docker 端点、宿主见证密钥和许可引用。Codex 使用空临时线程与本地 clade-local 桥。模型、编译和测试进程均无宿主套接字、项目密钥、签发权或外网。模型无仓库挂载，所有编辑和测试由 Clade 控制 |
+| 独立人工评审和验证者 | 核对 H 的评审席位另持 Ed25519 私钥，与 B1、B2 分人分钥。验证者用只读 H、独立 scratch、持久 verifier ledger、受保护测试、外置隐藏包和固定 runner。签发进程与受测作业隔离。新工作单只接受 Local，实验件不授予交付权 |
+
+## 2. 准备独立盲样与配置
+
+以下操作只在受信仓外目录创建实验材料，不产生推理费用。示例 C:\CladeA6 为新建的受限实验根。先准备 permits、books 等空目录，W:\A6 为**另一个故障域**中只准追加的独立见证根。目录和服务程序不可由设备或项目修改。示例均需替换为该次实验材料。文件 UTF-8 无 BOM，签名原文无尾换行。文件名与 SHA-256 使用小写。用独立进程分发不同角色的环境，不要在同一个继承所有变量的终端启动所有服务。
+
+```powershell
+$root = 'C:\CladeA6'
+$env:CLADE_TEST_IMAGE = '786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a'
+$gw = "$root\gateway.json"
+$agent = (Resolve-Path .\target\debug\clade-agentd.exe).Path
+$utf8 = [Text.UTF8Encoding]::new($false)
+[IO.File]::WriteAllText("$root\contract.json", (& $agent experiment-contract), $utf8)
+[IO.File]::WriteAllText("$root\processors.json", (& $agent experiment-processors), $utf8)
+node infra/a6/cli.cjs prepare "$root\blind"
+```
+
+[prepare](../../../infra/a6/blind.cjs) 仅接受全新仓外绝对目录。生成两个不含解法的独立 SHA-1 小仓，类型或下划线规则不同，随机选定一个，留下 selected.json。取选中分支目录内 repository 的 B、section.md 和仓外 black-box.rs。由独立人员复核抽样及验收包，禁止给模型另一样本、黑盒、脚本、固定补丁或操作顺序。B 内 tests/protected.rs 为不可写的独立 Cargo 集成测试，不受 lib.rs 是否声明测试模块影响。仅冷验在核 H/T/D 后加入 tests/a6_hidden.rs。两个检查均须实际执行且通过。
+
+**gateway.json** 示例。先留 policy 为空，plan 后填入摘要。account 是 Clade 分配给专属项目的余额和速率，不信赖提供方的项目软预算。不能为既有项目重建新账本。真实见证目录由 init 首次创建，其父级必须存在且不得位于数据库备份树。根目录 ACL、恢复隔离和防回滚由管理员核实，换路径或可同时回滚的快照均不合规。
+
+```json
+{
+  "directory":"C:/CladeA6/permits",
+  "contract":"C:/CladeA6/contract.json",
+  "ledger":"C:/CladeA6/books/project.db",
+  "policy":"",
+  "account":{
+    "witness":"W:/A6/project-history",
+    "project":"proj_REPLACE","source":"real","currency":"USD",
+    "input":204800,"output":32768,"limit":134352,"rpm":8,"tpm":300000
+  }
+}
+```
+
+**meta.json** 模板。所有尖括号和时间零值均为故意无法通过的占位。金额仅演示历史算例，按下节核定，保持与 gateway.json 一致。processors 取 experiment-processors 导出的 fingerprint，不能从测试审批复制。reviewer 为独立评审者原始 32 字节公钥的小写十六进制。identity、proxy_key 和 receipt_key 为三个不同凭据的 SHA-256，取实际字节，提供方文件去掉首尾空白。分别由托管人员交付指纹。
+
+```json
+{
+  "workspace":"library","repo_id":"shelves","order":"experiment-1",
+  "base":{"algorithm":"sha1","value":"〈B〉"},"suite":"〈黑盒摘要〉",
+  "processors":"〈处理器摘要〉","data_class":"〈登记值〉",
+  "generation":1,"port":18082,
+  "identity":"〈项目身份指纹〉","proxy_key":"〈网关证明指纹〉",
+  "receipt_key":"〈宿主见证指纹〉","reviewer":"〈评审公钥〉",
+  "terms":"〈terms.json 原始文件摘要〉",
+  "region":"〈经核准地区〉","retention":"〈留存规则版本〉","destruction":"〈销毁规则版本〉",
+  "expires_ms":0,"single":16794,"total":134352,
+  "price":{"currency":"USD","version":"〈报价版本〉","until":0,
+           "input":400000,"cached":100000,"output":1600000,"fixed":0}
+}
+```
+
+**permits/terms.json** 由责任人审阅真实服务资料后封存。字段 model、tier、identity、project、price、endpoint 与最终许可完全相同，until 为覆盖许可期限的 UTC 毫秒。另含 max_output_tokens=4096、envelope_bytes=24576、tokens_per_byte=1、extra_tokens（1–1024）、usage="responses-usage/v1"。token_evidence、price_evidence、reconciliation、retention_evidence 分别填独立核验资料的 SHA-256。必须能核查原件、服务实际身份、模型可用性、分词与包装上界、费用与争议处理、地区和留存。程序验证绑定关系，无法凭摘要判断外部材料真实性。**当前缺经核验的真实包装上界与当期费率，不能把示例值当作已证事实。** 未能获得可靠上界时保持禁发，需重做预算方案或更换经批准的计量方法。
+
+```powershell
+[IO.File]::WriteAllText("$root\permit.json", (node infra/a6/cli.cjs template $gw "$root\meta.json"), $utf8)
+node infra/a6/cli.cjs plan $gw "$root\permit.json"
+node infra/a6/cli.cjs init $gw
+```
+
+template 和 plan 不接触项目密钥。init 仅用于首次建立全新专属账户，任何失败先核实文件和见证水位，禁止覆盖、删除或重复初始化来恢复额度。
+
+## 3. 登记工作单和双授权
+
+1. 按[工作单](../../../fixtures/m5-5/README.md#work)、[G1 原生登记](../../../fixtures/m5-5/README.md#native)与[G3 角色安装](../../../fixtures/m5-5/agent/README.md)完成 migrate、管理员登记、知识与计划、Profile、AcceptanceSpec、M3 审批图、设备席位。使用独立 live 安装，工作区、仓库、单号均与本次许可相同。仅登记无私人资料的最小任务、必要文档、规则和验收合同。仅一项必需候选检查，对应 Rust 自测组件，期望 exit 0。核对签前全部强制输入的可披露性。独立 section.md 登记为按需读取的唯一规范章节，禁止把其答案或 types.rs 放入必需材料。
+2. 用 CLADE_BASELINE_REPO 指向选中仓库，执行 baseline stage、verify、pin。授权 schema 2，完整 B，锁文件和 Cargo.toml 索引，Local 服务，model_permit 使用生成的 permit.json。按导出 processors 设置工具链和编译投影，required_code 为空。读取只含 src/lib.rs、src/normalize.rs、src/types.rs。仅可修改 lib.rs 和新增 normalize.rs。reader 设 turns=8、reads=48、tokens=524288、context_bytes=262144（后三项在 authority 顶层），两个尝试，实验样本预算 360 秒、单步 20 秒。local_services 的 assertions 使用空对象，受保护文件由 B 及独立黑盒摘要绑定。把[设备能力模板](../../../fixtures/m5-5/processors/cap.json)复制到仓外，按登记仓库、池和 Linux AMD64 核实 cap.json。三审与非作者签批必须经 WebAuthn。不得加载测试安装或直接写审批记录。
+3. 以 clade.project.v2 提交 work.propose。通过 work.get 取得原开发卡、digest、bundle.scope_digest 和 bundle.scope。核验动态索引及前像规则。原 scope 保存为 permits/scope.json。把 plan 返回的 id 填入 gateway.json 的 policy。以实际内容准备 draft.json，形状为 {"permit":原许可对象,"development":"开发卡摘要","scope_digest":"范围摘要"}。用下面的只读导出示例产生 scope.json 和 draft.json，先核验内容，再在授权前运行 challenge。
+4. B1 确认安装、独立副本及 B、任务、角色、读写和编译范围、审批与物化、隐藏验收包、时限和清理权。B2 独立确认真实项目、路由、模型、价格、请求/Token/费用上界、逐轮披露、用量查证、撤权及停机权。两人各在独立签署端对 challenge 返回的本人字符串按 UTF-8 原文签 Ed25519，签名写成 128 位小写十六进制的 B1、B2 字段。签名分别含角色域、许可摘要、开发卡及范围摘要。私钥不交给 Clade。challenge 只生成待核签原文。
+5. 受限许可目录内放 B1.pub 和 B2.pub（不同的原始 32 字节公钥）、〈policy〉.json（draft 加两签）、proxy-〈policy〉.key（32–128 原始字节，仅网关与控制端共享）、black-box.rs、scope.json、terms.json。启用记录 active.json 精确为 {"policy":"许可摘要","generation":1,"suite":"黑盒摘要"}，以实际代次替换。预检核签、核原范围及冻结套件，核快速连续八次的最坏余量，不访问项目密钥、不调用 API。预检不代替授权。
+
+```powershell
+# 在受信控制端导出，要求已完成提案，目标文件尚不存在
+@'
+const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('node:child_process');
+const root=process.argv[2],permit=JSON.parse(fs.readFileSync(path.join(root,'permit.json')));
+const {workspace,order}=permit;
+const query={schema:'clade.project.v2',workspace,op:'work.get',payload:{order}};
+const {result}=JSON.parse(execFileSync('target/debug/clade.exe',['query','-'],{input:JSON.stringify(query),windowsHide:true}));
+const {digest:development,bundle:{scope_digest,scope}}=result;
+require('node:assert/strict').deepEqual(scope.model_permit,permit);
+const put=(p,o)=>fs.writeFileSync(path.join(root,p),JSON.stringify(o),{flag:'wx'});
+put('permits/scope.json',scope);
+put('draft.json',{permit,development,scope_digest});
+'@ | node - $root
+if ($LASTEXITCODE) { throw 'A6 export failed' }
+node infra/a6/cli.cjs challenge "$root\draft.json"
+# 下面两条只在两份独立签署和 active.json 已安装、policy 已填入时执行
+node infra/a6/cli.cjs check $gw
+node infra/a6/cli.cjs status $gw
+```
+
+## 4. 预算评估与证据
+
+[官方 OpenAI SDK 7.83.0](https://registry.npmjs.org/openai/7.83.0) 的 src/resources/responses/responses.ts 定义 max_output_tokens 包括可见输出和推理 token。cached_tokens 和 reasoning_tokens 分别是输入和输出的子项。对照 [Responses 创建接口](https://developers.openai.com/api/reference/resources/responses/methods/create)。本轮在线参考站不可达，直接核对了官方 SDK 包及完整性，未请求模型。输出约束实际由服务强制执行的情况须另验。4096 token 与 Clade 严格动作 4096 **字节**并存，较长回复可以已计费但不能采纳。输入没有等价的逐请求硬限制参数。
+
+建议先评估代码唯一支持的固定快照 gpt-4.1-mini-2025-04-14、default。若项目不可用或不兼容，停止并另审，绝不自动换模型。[官方发布资料中的历史价格](https://openai.com/index/gpt-4-1/)为每百万输入、缓存、输出分别 0.40、0.10、1.60 美元。**仅为可核算历史示例**。给出新的当前合同价格、有效期、附加项和权限后才能判断是否实际可用。价格单位为每百万 token 的微美元。每请求预占 ceil((I×U+O×V)/1000000)+F，实结按 ceil(((i−k)×U+k×K+o×V)/1000000)+F。U、K、V 分别为上述三档，k 为实际缓存数，F 是固定微美元附加费。限 K≤U。按每请求向上取整再相加，阶梯、附加费用不明或不符合该公式时拒签。
+
+| 方案 | 每次输入 / 输出 | 单次 / 整单上界 | 判断 |
+|---|---|---|---|
+| 用户评估草案 | 8192 / 4096 | 9831 / 117972 微美元 | 12 次、4 自测、1 冷验。设备 v3 的 reader 及计划上限仍为 8 和 3，不能用改配置开启。8192 未经分词上界证明 |
+| 本版待审批上界 | 25600 / 4096 | 16794 / 134352 微美元 | 8 次、3 自测、1 冷验，整单最多 204800 输入和 32768 输出。独占项目、1 在途、RPM 至少 8、TPM 至少 237568。实际批准前可用额度为零 |
+
+真实试验建议目标 5–6 次，上限沿用 8。可达下界为取片次数 + 编辑自测次数 + 1 + Diff 页数。1 次读取、2 次编辑和 1 页为 5 次。合成试验用了 3 读、3 改、1 页共 8 次，无额外读取和修复余量。三轮编辑后两页即可能需第九次。20 秒单步，八次调用、三次自测、一次冷验和清理共预留 250 秒，样本总限 360 秒，独立人工复核与排队也会消耗时限。250 秒是八次请求的人工排期值，程序按当前可行路径动态核算。签前 profile 的 1 读、3 改、1 页仅为六次调用的可达路径，未保证完整八轮及人工评审必能完成。超时需按原限定取证制度处理。额外分页、必需重读、重复失败、余额或时间不足时停止，不自动增加额度。
+
+本机样本每次最终请求 9834–12020 **字节**。一次请求按完整 UTF-8 最多 24576 字节和最多 1024 额外包装 token 计算。该方法无法在 8192 限制下证明样本可发送，也不能反推真实 token 数。25600 是待核签的保守工程方案。已签核验资料必须适用于完整转义、固定指令、JSON Schema、消息边界和服务端包装。任何一项不明均禁止试发。价目、模型或输入策略改变后重新冻结、核价、离线复验和双签。
+
+## 5. 另获真实身份、披露和费用授权后才可启动
+
+以下顺序使用不同服务账号。这里的路径变量在各账号分别设置。依据同版离线证据先核快照、隔离、恢复、余额和权限。此次没有启动真实服务或作出授权。
+
+**控制端**。用原有专用数据库与网页身份配置运行。CLADE_MODEL_RECEIPT_KEY 从宿主见证托管注入，两端一致，至少 32 字节。不得把项目密钥传给该进程。首次提案和浏览审批可先用未激活配置。完成授权后核对绑定再启动。激活时即开始整单计时。
+
+```powershell
+$policy = (Get-Content -Raw $gw | ConvertFrom-Json).policy
+$env:CLADE_A6_ENABLE = $policy
+$env:CLADE_MODEL_PERMITS = "$root\permits"
+$env:CLADE_LIVE_MODEL_IMAGE = (Get-Content -Raw "$root\contract.json" | ConvertFrom-Json).image
+.\target\debug\clade.exe serve
+```
+
+**受信出口**。只能在专用网关进程设置密钥文件引用，服务监听 127.0.0.1。启动命令、环境变量和许可必须三者相同。通过同一回环连接先认证再传正文，复核工作区与活租约，短期放行后只发一次。不要使用 NODE_OPTIONS、转发代理或额外 CA。
+
+```powershell
+$policy = (Get-Content -Raw $gw | ConvertFrom-Json).policy
+$env:CLADE_A6_ENABLE = $policy
+$env:CLADE_A6_PROJECT_KEY_FILE = 'X:\A6-identity\project.key'
+node infra/a6/cli.cjs serve $gw $policy
+```
+
+**设备宿主**。在受信设备管理侧通过原 device-add 注册并安全注入 CLADE_DEVICE_TOKEN 和 CLADE_MODEL_RECEIPT_KEY。仓库为抽选的隔离副本，scratch 为独占目录，CLADE_DOCKER_ENDPOINT 使用专机实际本地端点。不要给该进程 CLADE_MODEL_PERMITS、代理密钥、数据库凭据或 API 项目凭据。核对三审、签批及激活后执行一次。
+
+```powershell
+$env:CLADE_AGENT_ADAPTER = 'clade.agent.v2'
+$env:CLADE_MODEL_PERMIT = (Get-Content -Raw $gw | ConvertFrom-Json).policy
+$env:CLADE_DEVICE_PORT = '7310'
+$variant = (Get-Content -Raw "$root\blind\selected.json" | ConvertFrom-Json).variant
+$env:CLADE_DEVICE_REPO = "$root\blind\$variant\repository"
+$env:CLADE_DEVICE_ROOT = 'D:\A6-device\scratch'
+$env:CLADE_MODEL_IMAGE = (Get-Content -Raw "$root\contract.json" | ConvertFrom-Json).image
+$env:CLADE_LIVE_MODEL_IMAGE = $env:CLADE_MODEL_IMAGE
+$env:CLADE_TEST_IMAGE = (Get-Content -Raw "$root\processors.json" | ConvertFrom-Json).image_digest
+$env:CLADE_PROCESSORS_DIGEST = (Get-Content -Raw "$root\processors.json" | ConvertFrom-Json).fingerprint
+& $agent agent-once "$root\cap.json"
+```
+
+**独立审查与验证服务**。使用受限 checker.json。registry、profile、acceptance 均为独立读取的原始 Record 文件，scope 来自原卡，cache 指向 CLADE_PUBLICATION_ROOT 的只读视图，spool 与 ledger 持久保留且不能和 scratch、模型目录、仓库重叠。active 文件内只有本次有效开发授权摘要 64 字节，由独立管理员随撤权停用。重新取证先核现行授权并另配，不重新调用模型。reviewer 为原始公钥文件。runner_sha256 对应已核受信可执行文件字节。配置文件与工作树分开。
+
+```json
+{
+  "scope":"C:/CladeA6/permits/scope.json","registry":"C:/CladeA6/registry.json",
+  "profile":"C:/CladeA6/profile.json","acceptance":"C:/CladeA6/acceptance.json",
+  "cache":"D:/A6-cache","scratch":"D:/A6-check/work","ledger":"D:/A6-check/ledger",
+  "spool":"D:/A6-check/spool","active":"D:/A6-check/active","development":"〈开发卡摘要〉",
+  "reviewer":"C:/CladeA6/reviewer.pub","suite":"C:/CladeA6/permits/black-box.rs",
+  "runner":"D:/A6-tools/clade-agentd.exe","runner_sha256":"〈已核验文件摘要〉"
+}
+```
+
+在检查服务及原 publish 受信调用侧分别注入 CLADE_PUBLICATION_READ、CLADE_PUBLICATION_REVIEW、CLADE_PUBLICATION_VERIFY、CLADE_PUBLICATION_REVIEW_PROOF、CLADE_PUBLICATION_VERIFY_PROOF。五项独立、至少 32 字节，SHA-256 对应 scope.local_services 中的指纹。服务还需 CLADE_DOCKER_ENDPOINT，审核者私钥只在独立签署端，检查进程不给模型身份。只允许 127.0.0.1 的 /v1/local/live 路由，角色分钥。对照 H 实物、保护用例、签名和审批主体，检查进程不能自行批准源码。
+
+```powershell
+node infra/a6/checker.cjs serve "$root\checker.json"
+```
+
+先确认唯一 ChangeSet、备份可恢复、设备无在途，按原流程离线设备。受信物化端对同一已确认 reference 逐一执行，命令不要编成自动重试循环。
+
+```powershell
+$env:CLADE_PUBLICATION_ROOT = 'D:\A6-cache'
+$order = 'experiment-1'
+$reference = '〈封存返回的实际摘要〉'
+function Invoke-A6Publication([string]$Action) {
+  @{op=$Action;order=$order;reference=$reference} | ConvertTo-Json -Compress | .\target\debug\clade.exe publish -
+}
+Invoke-A6Publication materialize
+Invoke-A6Publication review
+```
+
+review 的首次返回可为 outcome_unknown。独立评审者从只读 H 核对 〈intent〉.request.json、〈intent〉.inspection.json 以及实际父、原文、位置、验收规则和安全性，形成 report 对象，含 request_digest、session、principal、head、files。files 按路径排序，每项只含 path、sha256、offset、decision（clear 或 blocked）、note（非空且最多 4096 字节）。用 node infra/a6/checker.cjs challenge report.json 返回的原始字节签名，勿使用会转码的文本重定向。把 {"report":完整对象,"signature":"128 位十六进制签名"} 以 〈intent〉.report.json 原子交给受信 spool。服务与控制端分别验签。若有阻断发现，停止。仅用 check 取回已签事实。通过后才允许 verify 一次，运行独立工作进程冷验，首次查不到仍只 check，不能重发。
+
+```powershell
+# 仅当 review 未决时取回原回执，核对无阻断再继续
+Invoke-A6Publication check
+# 确认本地评审已经通过后，单独执行下一行
+Invoke-A6Publication verify
+# 仅当 verify 的结果仍未决时，待观察已产生再查
+Invoke-A6Publication check
+```
+
+原开发卡自然到期，尚有未完成本地取证时，用原 order、reference 和当前开发卡序号按 [work.renew](../../../fixtures/m5-5/README.md#native) 重新三审签批。核对新卡的 restricted.original、remaining 和 check_only。仅运行 remaining 中尚未发送的项，已发未决动作只能查原回执。新验证任务须按新卡更新 checker.json 的 development 和 active 文件，保留原审阅、验证与授权记录。不得借续签启动模型。
+
+## 6. 停止、查证与实际判定
+
+- 取消用 v2 work.control，载荷为 order、digest、epoch、action="cancel" 和当前开发卡序号 base_rev。撤权另用 work.withdraw 并由管理员停用 active.json、验证 active 及项目出站。Ctrl+C 停止网关。保留 B1/B2、只读查账权限、历史验证材料与水位，禁止清库重来。等待原实例清理并核对容器及目录。失租、撤权、迟到、断连均不授予补发权。
+- 各调用以 call_id、X-Client-Request-Id、工作单、Fence、逻辑与物理 thread/turn、最终输入摘要查原账。取得时另记 x-request-id、response_id、item、usage 与费用。请求 ID 仅供关联。没有实现按请求 ID 自动向 OpenAI 取回响应、退款、取消已发同步生成或远端幂等。只读查证不能调用模型。原账文件、独立水位和 PostgreSQL 必须一致，存在冲突、恢复回退、不完整历史或已标记无终态时保留上界并冻结。
+- 仅 reserved 且未标记的请求允许 close-unsent 永久封死发送权。not_sent 可重导未送证明。settled、discarded 只重导原签名事实，经原调用绑定核销。原设备失效后用原许可的 agent.poll 触发核对，不能借核对恢复旧稿。marked、unknown、没有代理行却已有控制端标记的情况，保留人工查证。对照独立提供方记录与项目用量，缺逐笔证据绝不按聚合账单、余额、429 或超时推断零费用。没有人工清零命令。不能证明时保持冻结，交管理员和提供方处理。
+
+```powershell
+node infra/a6/cli.cjs status $gw
+$callId = '〈待核对原调用号〉'
+node infra/a6/cli.cjs recover $gw $callId
+# 仅管理员确证 reserved 且决定永久终止时
+node infra/a6/cli.cjs close-unsent $gw $callId
+# 封存后的审计，在独立受信查询端执行。续签后使用原开发卡序号
+$serial = 1
+@'
+const fs=require('node:fs'),path=require('node:path'),{execFileSync}=require('node:child_process');
+const root=process.argv[2],serial=Number(process.argv[3]);
+const {workspace,order}=JSON.parse(fs.readFileSync(path.join(root,'permit.json')));
+function get(op,payload){
+  const msg={schema:'clade.project.v2',workspace,op,payload:{order,...payload}};
+  return JSON.parse(execFileSync('target/debug/clade.exe',['query','-'],
+    {input:JSON.stringify(msg),maxBuffer:4194304,windowsHide:true})).result;
+}
+const card=get('work.get',{serial});
+const verified=get('candidate.verify',{reference:card.change_set.digest});
+if(!verified.verified_bytes)throw Error('unverified');
+const events=card.context.map(x=>x.event);
+fs.writeFileSync(path.join(root,'audit.json'),JSON.stringify({events,change:verified.record}),{flag:'wx'});
+'@ | node - $root $serial
+if ($LASTEXITCODE) { throw 'A6 audit export failed' }
+# 将只读导出交给独立核对端，不给该进程项目调用身份
+node infra/a6/cli.cjs audit $gw "$root\audit.json"
+```
+
+audit.json 由独立只读导出生成。events 为 work.get 的 context 中按序提取的 event 数组，change 为同单 candidate.verify 返回的完整 record。仅使用已核验的数据库或只读接口原件。核对代理证明、实际授权素材读取、前像、请求消费和最后同稿测试及 Diff。记录 first_pass、passed_after_compile_failure 和 passed_after_test_failure。**失败后通过仅描述时间顺序。** X3 需人工复核原诊断进入了哪次模型请求、回复的原始摘要、对应位置和修改是否由该次回复产生。排除人工代改、脚本及录制重放，确认真实逐笔费用、唯一封存、单父 H/T/D、独立审查与冷验。首稿即过只记正向，缺自主编译失败修复不关闭 A6。不得人为注入错误，第二次盲样须重新授权。实验不计 L1/L2。

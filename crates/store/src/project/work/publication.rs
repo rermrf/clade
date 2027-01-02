@@ -270,6 +270,9 @@ impl State {
                     .map(Upload::from)
                     .collect::<Vec<_>>();
                 let grant = CheckGrant {
+                    black_box: self.dev["scope"]["model_permit"]["experiment"]["suite"]
+                        .as_str()
+                        .map(str::to_owned),
                     invocation: self.id(op)?,
                     principal: self.reg.body.issuer.clone(),
                     grant: self.grant.clone(),

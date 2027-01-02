@@ -251,7 +251,28 @@ impl Store {
             }
             tx.commit()?;
             if summary["kind"] == "codex_sent" {
-                agent::codex::send(&mut summary)?;
+                let guard = |release: &mut dyn FnMut() -> Result<()>| -> Result<()> {
+                    let mut tx = Self::transaction(&mut self.client)?;
+                    lock_workspace(&mut tx, ws, false)?;
+                    if has_holds(&mut tx,ws)? || tx.query_opt("SELECT 1 FROM clade.devices WHERE workspace=$1 AND fingerprint=$2 AND device=$3 AND capability=$4 AND NOT revoked FOR SHARE", &[&ws,&hash(token.as_bytes()),&device.as_str(),&json!(cap)])?.is_none(){
+                        return Err(Error::Unauthorized)
+                    }
+                    let mut ctx = Context {
+                        tx: &mut tx,
+                        workspace: &self.workspace,
+                        request: &internal,
+                    };
+                    let l = ctx.live_reader(
+                        &device,
+                        &cap,
+                        request.command.fence().ok_or(Error::CorruptData)?,
+                    )?;
+                    ctx.agent_permit(&l)?;
+                    release()?;
+                    tx.commit()?;
+                    Ok(())
+                };
+                agent::codex::send(&mut summary, guard)?;
                 // Execution and accounting survive lost ACKs, bad output, lease
                 // loss and revocation. Only a later Complete may change a draft.
                 let mut tx = Self::transaction(&mut self.client)?;

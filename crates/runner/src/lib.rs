@@ -22,6 +22,7 @@ pub async fn discard_created(host: &str, instance: &str, id: &str) -> Result<()>
 pub struct Client {
     pub(crate) native: bool,
     pub(crate) agent: bool,
+    pub(crate) experiment: bool,
     port: u16,
     token: String,
 }
@@ -36,6 +37,7 @@ impl Client {
             token,
             native: false,
             agent: false,
+            experiment: false,
         })
     }
 
@@ -48,15 +50,16 @@ impl Client {
         self
     }
     pub fn send(&self, request: &Request) -> Result<Value> {
-        self.send_message(request, None)
+        self.send_message(request, None, false)
     }
 
     fn send_message(
         &self,
         request: &impl serde::Serialize,
         deadline: Option<std::time::Instant>,
+        dispatch: bool,
     ) -> Result<Value> {
-        let mut timeout = Duration::from_secs(6);
+        let mut timeout = Duration::from_secs(if self.experiment && dispatch { 20 } else { 6 });
         if let Some(end) = deadline {
             timeout = timeout.min(end.saturating_duration_since(std::time::Instant::now()));
             if timeout.is_zero() {

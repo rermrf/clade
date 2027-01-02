@@ -503,6 +503,9 @@ impl Budget {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CheckGrant {
+    /// External, read-only integration test, staged only after validating H.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub black_box: Option<String>,
     pub invocation: String,
     pub principal: EventId,
     pub grant: String,
@@ -524,6 +527,10 @@ impl CheckGrant {
     fn mac(&self, key: &[u8]) -> Validation<hmac::Hmac<sha2::Sha256>> {
         use hmac::{KeyInit, Mac};
         if key.len() < 32
+            || self
+                .black_box
+                .as_ref()
+                .is_some_and(|h| !sha256(h) || self.diff.is_none())
             || !sha256(&self.grant)
             || !sha256(&self.invocation)
             || !sha256(&self.manifest)
@@ -536,7 +543,15 @@ impl CheckGrant {
             return Err("invalid_grant");
         }
         let mut m = hmac::Hmac::<sha2::Sha256>::new_from_slice(key).map_err(|_| "invalid_grant")?;
-        m.update(&super::canonical_version("verification_grant", self, 2)?);
+        m.update(&super::canonical_version(
+            if self.black_box.is_some() {
+                "experiment_check"
+            } else {
+                "verification_grant"
+            },
+            self,
+            2,
+        )?);
         Ok(m)
     }
     pub fn tag(&self, key: &[u8]) -> Validation<[u8; 32]> {

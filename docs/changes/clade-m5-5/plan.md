@@ -1,6 +1,6 @@
 # 实施计划 · M5.5 通用化与真实研发闭环
 
-2027-01-01 · 依据[规格 spec/3](spec.md)、[原调研](research.md)、[原证据](evidence.md)、[专项审计](../clade-m5-5-compatibility/research.md)、[Codex 审计](../clade-codex-autonomy/research.md)、[总计划](../clade/plan.md)、[RFC §5–8](../../Clade-Rust-RFC.md)。原设计起点 `7cf57a2`、v5。补强起点 `62ca0ce`、v11。**.1–.6 已按原范围完成。[G1](#g1-b0) 已完成。[G2](#g2-final) 已完成，[G3](#g3-b0) 已完成，[G4](#g4-record) 已完成，[G5](#g5-record) 已完成（隔离契约），[G5.5](#g55-b0) 离线 A1–A5 已完成，整体待验证（A6 未启动），.7 与 M6 暂缓。** 本文是唯一权威实施计划。G1、G2、G3 和 G5.5 各自的双引擎授权已用毕。
+2027-01-02 · 依据[规格 spec/3](spec.md)、[原调研](research.md)、[原证据](evidence.md)、[专项审计](../clade-m5-5-compatibility/research.md)、[Codex 审计](../clade-codex-autonomy/research.md)、[总计划](../clade/plan.md)、[RFC §5–8](../../Clade-Rust-RFC.md)。原设计起点 `7cf57a2`、v5。补强起点 `62ca0ce`、v11。**.1–.6 已按原范围完成。[G1](#g1-b0) 已完成。[G2](#g2-final) 已完成，[G3](#g3-b0) 已完成，[G4](#g4-record) 已完成，[G5](#g5-record) 已完成（隔离契约），[G5.5](#g55-b0) 离线 A1–A5 已完成，整体待验证（[A6 工程联调通过，真实实验未启动](#g55-live)），.7 与 M6 暂缓。** 本文是唯一权威实施计划。G1、G2、G3 和 G5.5 各自的双引擎授权已用毕。
 
 ## 1. 依赖、状态与最小起点
 
@@ -459,7 +459,7 @@ B0 是工程检查资源；B1–B6 只在相应真实操作前要求。以下为
 
 ## 3A. .6 之后、.7 之前的兼容性补强
 
-依据[兼容性审计](../clade-m5-5-compatibility/research.md)（兼E）、[Codex 审计](../clade-codex-autonomy/research.md)（自E）、[规格 §11](spec.md#g-acceptance)、[§12](spec.md#autonomy)及 [RFC §5–8](../../Clade-Rust-RFC.md)。`62ca0ce` 为兼容性研究基线，执行时另记实际 HEAD 和未提交差异。历史记录中的“下一步”和旧版时点不作为现行授权。优先顺序 **G1 → G2 → G3 → G4 → G5 → G5.5**。硬依赖 `.6 → G1 → G2 → G3` 和 `.6 → G4` 在 G5 汇合。G4 仍可独立指定，用 .6 已有 Q 和许可验恢复，不接 .7 发送器。G3、G4 和 [G5](#g5-record) 均已关闭。下一阶段为 [G5.5](#g55) 离线 A1–A5。G5.5 离线通过后分流，.7 经另批可做，A6 优先在 .7 前另获授权并验证，缺授权保留受阻项，最迟在 .8-A2 启动前通过。
+依据[兼容性审计](../clade-m5-5-compatibility/research.md)（兼E）、[Codex 审计](../clade-codex-autonomy/research.md)（自E）、[规格 §11](spec.md#g-acceptance)、[§12](spec.md#autonomy)及 [RFC §5–8](../../Clade-Rust-RFC.md)。`62ca0ce` 为兼容性研究基线，执行时另记实际 HEAD 和未提交差异。历史记录中的“下一步”和旧版时点不作为现行授权。优先顺序 **G1 → G2 → G3 → G4 → G5 → G5.5**。硬依赖 `.6 → G1 → G2 → G3` 和 `.6 → G4` 在 G5 汇合。G4 仍可独立指定，用 .6 已有 Q 和许可验恢复，不接 .7 发送器。G3、G4 和 [G5](#g5-record) 均已关闭。[G5.5](#g55) 离线 A1–A5 已通过，后续分流，.7 经另批可做，A6 优先在 .7 前另获授权并验证，缺授权保留受阻项，最迟在 .8-A2 启动前通过。
 
 **独立入口**　`$project-impl 仅实施 docs/changes/clade-m5-5/plan.md 的 M5.5.G3，按 spec.md §11 和本阶段验收编号执行，不扩展阶段，不提交、不推送、不接真实服务。` 可原样替换为 `M5.5.G1`、`M5.5.G2`、`M5.5.G4`、`M5.5.G5` 或 `M5.5.G5.5`。后两者另读 §12，G5.5 默认仅 A1–A5。不能因指定后段而自动补做前段。指定阶段或同意工程验收均不授权真实推理。
 
@@ -1071,7 +1071,38 @@ powershell -NoProfile -File tests\postgres\check.ps1 -Offline -M4 -Handoff -Peer
 
 **输出与完成**　分别给出合成协议、真实客户端离线、真实推理和自主修复、独立审查、独立验证的结论。A6 须 X1–X5 同链全过、X6 离线通过、实际请求和费用全部核清、无阻断意见且清理可复查。调用确已发生但未完成、未见失败修复或仅完成重建时保留已证前缀，A6 不关闭。冻结适配器与客户端、协议、模型和服务层、隔离、代理、计量及处理器版本。后续变更先评估对上述证据的影响，影响能力或无法证明等价时重跑相关离线项并另批重验真实样本。正式 B、权限和预算始终另验。
 
-**接续记录**　A1–A5 的[本机实施](#g55-record)与[正式 B0](#g55-b0)已完成，A6 待验证。按 [A6 准入清单](a6-readiness.md)先核离线版本和缺失的真实接入，完成无费故障复验后再核实验专属 B1/B2。当前没有可授权后直接启动的真实提供方路径，禁止发送。恢复先核原意图及费用，不得为补证重发。向 .7 只交离线版本和接口限制，启动仍需授权。向 .8-A2 交真实自主能力的适用范围和复验方法，不转交权限、候选或实验签发资格。
+##### 2027-01-02 · A6 工程实施及无费复验
+
+**判定**　A6 所需的提供方适配、审批计量、本地实验和故障处理已实现并通过下列离线验证。**A6 真实验收待验证**。真实推理 0 次，费用 0，未读取个人模型密钥。没有真实独立代码审查、正式交付或 L1/L2 结论。沿用 A6，不新增阶段。A1–A5 的[本机记录](#g55-record)及[原版 B0](#g55-b0)不变。
+
+**参测范围**　起点 `b64f636731a4e5955ee4acc80a63f6d55a2fabbd`，原工作区干净。当前未提交的 240 个非 Markdown 文件 SHA-256 为 `fc3db1fad81cb25b4a26d7abb6983c0ca20de8cdbef59f4f0520f56719bb7da1`。按 `git ls-files -z --cached --others --exclude-standard` 去掉 .md，排序后每行拼接文件原始字节 SHA-256、两个空格、相对路径和 LF，再算总 SHA-256。Codex 0.180.0 镜像 `ea3a10ef176087c7d1edb1527d2ef5e0096f5e6b0716aba30648d7b4aacbef44`，G2 Rust 镜像 `786c9d8bfc0186b868cb621a650ee9066803ecf7a138dc294a5d8d127bfe6e2a`，Node 24.10.0，Kiri 单 Engine。存储 v13 无迁移。store 直接使用锁内已有 ring 0.17.14 验 Ed25519，避免把审批私钥交给控制端，未增包版本。独立网关使用 Node 内置 SQLite，须保留专用持久目录和另一个故障域的追加见证。
+
+| A6 内工作项 | 实现和复验 | 判断 |
+|---|---|---|
+| X1 许可与出站 | [许可域](../../../crates/engine/src/device/context/agent/v2/experiment.rs)、[控制端](../../../crates/store/src/project/work/context/agent/codex/experiment.rs)、[准入](../../../infra/a6/policy.cjs)、[代理](../../../infra/a6/gateway.cjs)、[审批页](../../../src/web/app.js)。真实形状用一次性测试公钥及虚构身份做无费核签和请求选项校验。工作单以 fixture 标记，实跑三审、WebAuthn、1280/360 布局、激活与租约。验证权限及续签提示、身份错误、过期和缺签拒绝 | 离线通过。未作真实出站、真实签署或项目实权探测 |
+| X2 披露与选择 | [Responses 边界](../../../infra/a6/responses.cjs)重建并核验无工具请求。真实客户端，独立物理线程，模拟上游交替返回 JSON 与分片 SSE。按需取类型、库、章节和草稿，拒绝额外工具、材料、错误模型、截断和非法动作 | 离线通过。8 次最终请求 9834–12020 字节，无上游，脚本动作仅在 tests 下 |
+| X3 两文件与诊断 | [代理测试对端](../../../tests/browser/a6-provider.cjs)和 [G2 处理器](../../../crates/runner/src/candidate/processor.rs)。实测 Cargo 编译失败 101 / 493 ms、测试失败 101 / 677 ms、通过 0 / 705 ms。诊断只披露允许位置和安全摘要。分别记录首稿通过、编译失败后通过、测试失败后通过 | 真实编译与测试通过。模型选择和修复来自合成动作，未证明真实自主性 |
+| X4 确认与封存 | [按调用核对](../../../infra/a6/audit.cjs)和[浏览器断言](../../../tests/browser/agent.cjs)。8 轮、12 读、28 动作、3 自测、1 页 Diff，唯一 ChangeSet `2fc9af1b4bac1ea66cf306ea60b21b3fcbc3f419fd9178df76a0610203a1122d`。模拟费用合计 11280 微美元，仅供记账回归 | 离线通过。不能把设备 tokens 计数或合成 usage 当作提供方用量 |
+| X5 盲样与独立取证 | [盲样](../../../infra/a6/blind.cjs)抽样与[检查服务](../../../infra/a6/checker.cjs)回环测试覆盖逐文件签署、否决、重复提交拒绝和只读查证。隔离工作单另用合成样本，恢复封存备份、删除设备目录、重建单父 H、源码策略复核、[独立冷验](../../../crates/runner/src/experiment.rs)运行 protected 与外置隐藏测试，核日志、角色及回执 | 离线通过。独立冷验 643 ms、396813 CPU µs、峰值 52350976 字节。人工判断、真实签发链和 live 全链验收未运行 |
+| X6 故障与恢复 | [账本](../../../infra/a6/ledger.cjs)及[故障测试](../../../tests/browser/a6.test.cjs)。并发预占、超额、撤权、放行过期、主动取消、断流、401/429/500/503、迟到、重复结算、错单、冲突及滞后备份。标记后未决锁定共享项目，未送须封死原发送权，已结仅重导原事实。历史接管补跑见下 | 本机覆盖项通过。没有在真实上游注入错误。历史双引擎不覆盖本版新增的代理、计量和恢复链 |
+
+**复验命令与证据**　按[启动与对账 §1](a6-readiness.md)设置固定镜像，运行 `powershell -NoProfile -File tests/postgres/check.ps1 -Offline -M3 -AgentHandoff -CodexOffline -CodexExperiment -RustImage $rust`，独立项目 `clade-pg-973828be870e48c28ae39b14dcc974c9`，测试体 46.34 秒，退出 0，`PASS A6 synthetic audit 8 11280`、`8 authenticated synthetic requests, 0 external, 0 paid`。H `69396760a78eb61ed0896ce990cc1b80783085ca`，T `1802fb4a5deac1061fddcb3b2a6f2001c4ed5562`，D `d89f8fe80c71708786a25c9f4a956c19045b2db3f08c13df419d6eaa6237d03b`，独立输入清单 `c289d725bf9c10e1efcf6354bd5cd21389cd99ed25fd5cea599bdb51107eaf73`。没有托管绑定或写入。
+
+- 同版 `cargo fmt --all --check`、默认和 workspace 全特性 Clippy 全目标 `-D warnings`、`cargo test --locked --offline`（108 过、23 忽略）、`cargo test --workspace --all-features --locked --offline`（110 过、64 忽略）、workspace 构建、无参 `clade 0.1.0`、相关 JS 语法、`node --test tests/browser/handoff.test.cjs` 10 项与 `node --test tests/browser/a6.test.cjs` 18 项和差异检查退出 0。已有 Cargo config 弃用提示和 node:sqlite 实验性提示。忽略项未计入通过数。
+- 实施期沿相同 PostgreSQL 入口，保留 `-Offline -M3 -AgentHandoff -RustImage $rust`，分别加 `-CodexOffline`、`-CodexOffline -CodexFault lost`、`-CodexHandoff` 和不加开关。旧 v2、丢回执、同引擎两设备接管、G3 v1 分别 44.03、20.47、81.78、81.39 秒，退出 0。未重跑全历史矩阵或 DinD。没有沿用旧特权授权。
+
+**独立只读审查、修复和复核**　James 静态检查，主执行者复现和执行测试。多轮已核实项及关闭依据如下。业务审查签署与本次工程代码审查分开。
+
+| 级别与位置 | 原风险及修复 | 复核 |
+|---|---|---|
+| P1 · context、gateway、ledger | 发送前撤权与失租竞态、换许可重置额度、回退备份、共享速率与在途。工作区锁内重核 Fence 并发同连接短时挑战，独立账本按稳定工单及项目核最坏余量和单次标记，外置水位不一致冻结 | 更换许可、竞争、旧水位、过期和无放行均拒绝。Windows 初测时钟边界触发安全停止，改为签发 300 ms、网关验上限 350 ms，控制端至多等 750 ms，复跑通过 |
+| P1 · agent、实验验收包 | 接管后预算不足、草稿仅新增一文件却无必改库前像，原保护测试依赖可改模块。按缺失路径和已发引用预留重读、时间与字节，保护测试改为独立 Cargo 入口，冷验另加外部黑盒 | 需要第 9 轮的反例在发送前拒绝。检查两类用例真实运行，复测重建通过 |
+| P1/P2 · responses、audit | SSE 身份、状态和内容不一致，主动取消早于断流清理遗失 ID。完整创建事件即记关联 ID，完整终态才可结算与判断采纳。整单计费和最终 Fence 分链，分页中断重置，禁止由失败后通过推断自主修复 | 主动取消新增测试先复现缺 ID 后修复通过，分片、缺事件、重复、同稿重审及回执链通过 |
+| P2 · policy、checker、审批展示 | 强制 terms 有效期为正安全整数。评审签名正文严格限定字段，Rust 与 Node 分别核签。展示历史许可、当次可执行和仅可查证项，真实披露须另批 | 已签字符串时间、签名带多余字段均拒绝。实测回环签名否决及只读核对。浏览器文案精确匹配改为核完整段落，实测原许可和续签提示。定向独立复核已关闭 |
+
+**清理与恢复**　复核本轮临时 Compose 容器、网络、卷、镜像标签与设备实例无残留，两个长期镜像 ID 保持一致。最早两次本机测试因 SQLite 句柄未关闭遗留 12 个 `%TEMP%\clade-a6-` 目录，后缀为 `cBGnSK Em4QsR GGtqd6 l7rN2N lzBJCJ M9Yw2n NKmFJK qwrux7 TJlfYY V18iWq XDRbv5 XyIfqY`。自动审批拒绝批量递归删除，未绕过。另有放行边界失败现场 `%TEMP%\clade-g3-run-P1gdvG`，只读核实为合成 Rust 工作树五个文件。均在仓外，无真实凭据，测试账本和临时签署材料仍须限制访问。修复句柄后新用例正常自动清理。未处理前轮残留。回退先禁新认领和出站，按[查证说明](a6-readiness.md)保留两侧账及见证，旧客户端只可处理原单。
+
+**接续**　真实实验仍须核准专属项目、固定模型可用性、包装 token 上界、有效费率、保留与逐笔查证材料、见证存储和独立角色。先核同版 X6 适用性，影响跨引擎交接时另获专用 B0 复验，禁止借旧记录升级。再用 [A6 无费预检](a6-readiness.md)核验原件、实验专属 B1/B2 和预算。12 次草案未启用。未获批或无法证明上界时保持关闭，未知费用不退款不重发。真实判定须同一盲样 X1–X5 全过，尤其要把原诊断、回复、修复、复测、独立人工意见和账单逐项对上。缺项保留待验证。.7 仍需单独授权，.8-A2 前必须通过 A6。
 
 ## 4. 规格审查与版本记录
 

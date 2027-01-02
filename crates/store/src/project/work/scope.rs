@@ -100,6 +100,8 @@ struct ModelPermit {
     admission_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     offline: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    experiment: Option<Value>,
 }
 impl Authority {
     pub(super) fn principal(&self, account: &str, role: Role, action: Purpose) -> Option<&EventId> {
@@ -532,9 +534,43 @@ impl Context<'_, '_> {
             if let Some(permit) = &a.model_permit {
                 let service = a.local_services.as_ref().ok_or(Error::CorruptData)?;
                 use clade_engine::device::context::agent::{self, v2};
+                let experiment = permit.experiment.is_some();
                 let adapter_ok = match permit.adapter.as_str() {
+                    v2::PROTOCOL if experiment => {
+                        let x = v2::experiment::Policy::parse(&json!(permit)).map_err(invalid)?;
+                        let proxy = &x.proxy_key;
+                        x.base == scope["base"]
+                            && scope["ranges"]["read"]
+                                == json!(["src/lib.rs", "src/normalize.rs", "src/types.rs"])
+                            && scope["ranges"]["compile"]
+                                == json!([
+                                    "Cargo.lock",
+                                    "Cargo.toml",
+                                    "src/lib.rs",
+                                    "src/normalize.rs",
+                                    "src/types.rs",
+                                    "tests/protected.rs"
+                                ])
+                            && scope["editor"]["writes"]
+                                == json!([{"path":"src/lib.rs","ops":["modify"]},{"path":"src/normalize.rs","ops":["add"]}])
+                            && scope["editor"]["toolchain"]["processors"]["test"]["recipe"]
+                                == "rust_workspace"
+                            && scope["editor"]["toolchain"]["processors"]["required_code"]
+                                .as_array()
+                                .is_none_or(Vec::is_empty)
+                            && proxy != &permit.receipt_key
+                            && ![
+                                &service.read_key,
+                                &service.review_key,
+                                &service.verify_key,
+                                &service.review_proof,
+                                &service.verify_proof,
+                            ]
+                            .contains(&proxy)
+                    }
                     agent::PROTOCOL => {
                         permit.offline.is_none()
+                            && !experiment
                             && permit.destination == "isolated-stdio"
                             && permit.meter == "bytes/v1"
                     }
@@ -579,13 +615,14 @@ impl Context<'_, '_> {
                     || json!(permit.repo_id) != json!(repo)
                     || permit.order != p.order
                     || permit.origin != reg.origin
-                    || permit.outbound
-                    || permit.fee_micros != 0
+                    || (!experiment
+                        && (permit.outbound
+                            || permit.fee_micros != 0
+                            || permit.region != "local"
+                            || permit.retention != "none"))
                     || permit.model_image != scope["editor"]["model_image"]
                     || permit.processors != scope["processors_digest"]
                     || json!(permit.data_class) != scope["data_policy"]["class"]
-                    || permit.region != "local"
-                    || permit.retention != "none"
                     || permit.max_calls != reader.turns
                     || !clade_engine::delivery::sha256(&permit.receipt_key)
                     || permit.expires_ms == 0
@@ -605,17 +642,12 @@ impl Context<'_, '_> {
                 }
                 scope["mode"] = json!("local");
                 scope["model_permit"] = json!(permit);
+                if experiment {
+                    scope["data_policy"]["inference_outbound"] = json!(permit.outbound);
+                }
                 scope["model_policy_ref"] = json!(
-                    digest_version(
-                        if permit.offline.is_some() {
-                            "codex_permit"
-                        } else {
-                            "model_permit"
-                        },
-                        permit,
-                        2
-                    )
-                    .map_err(invalid)?
+                    digest_version(v2::experiment::domain(&json!(permit)), permit, 2)
+                        .map_err(invalid)?
                 );
                 scope["local_services"] = json!(service);
             }

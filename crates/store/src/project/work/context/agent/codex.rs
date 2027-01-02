@@ -1,5 +1,5 @@
-//! Controller-owned dispatch gate for one pinned, zero-cost offline peer.
-//! The host never receives the proxy signing key. No generic network route.
+//! Controller-owned single dispatch to a local authenticated gateway. Only
+//! separately authorized experiment permits may reach the live gateway.
 use super::*;
 use clade_engine::device::context::agent::{Response, v2};
 pub(in crate::project::work::context) fn enabled(scope: &Value) -> bool {
@@ -7,7 +7,7 @@ pub(in crate::project::work::context) fn enabled(scope: &Value) -> bool {
 }
 pub(super) fn probe(scope: &Value, origin: &Value) -> Value {
     if enabled(scope) {
-        v2::probe(origin, &scope["model_permit"]["offline"]["profile"])
+        v2::probe(origin, &v2::experiment::profile(&scope["model_permit"]))
     } else {
         agent::probe(origin, scope["model_permit"]["admission_only"] == true)
     }
@@ -87,7 +87,7 @@ pub(super) fn fill(
     inputs: &[Part],
     usage: &mut Usage,
 ) -> Result<()> {
-    let profile = &scope["model_permit"]["offline"]["profile"];
+    let profile = &v2::experiment::profile(&scope["model_permit"]);
     payload["protocol"] = json!(v2::PROTOCOL);
     payload["instructions"] = json!(v2::DEV);
     payload["goal"] = profile["task"].clone();
@@ -170,6 +170,20 @@ pub(super) fn fill(
     payload["remaining"] = json!({"turns":8u8.saturating_sub(usage.turns+1),"tests":3usize.saturating_sub(usage.tests),"output_bytes":v2::OUTPUT});
     Ok(())
 }
+mod experiment;
+pub(super) fn approval(
+    allowed: &Value,
+    scope: &Value,
+    grant: &str,
+    scope_digest: &Value,
+) -> Result<bool> {
+    let permit = &scope["model_permit"];
+    let expected = json!({"permit":permit,"scope_digest":scope_digest,"development":grant});
+    if !permit["experiment"].is_object() {
+        return Ok(*allowed == expected);
+    }
+    experiment::approvals(allowed, expected, key(&scope["model_policy_ref"])?)
+}
 fn secret(permit: &str, expected: &Value) -> Result<Vec<u8>> {
     ensure(sha256(permit), "invalid_receipt")?;
     let root = std::env::var_os("CLADE_MODEL_PERMITS").ok_or(Error::Configuration)?;
@@ -188,6 +202,21 @@ fn secret(permit: &str, expected: &Value) -> Result<Vec<u8>> {
 pub(super) fn authorized(scope: &Value) -> Result<()> {
     if enabled(scope) {
         let p = &scope["model_permit"];
+        if p["experiment"].is_object() {
+            let x = v2::experiment::Policy::parse(p).map_err(invalid)?;
+            ensure(
+                x.source != "real"
+                    || (!cfg!(any(feature = "simulation", feature = "delivery-lab"))
+                        && std::env::var("CLADE_A6_ENABLE").ok().as_deref()
+                            == scope["model_policy_ref"].as_str()),
+                "model_capability_denied",
+            )?;
+            secret(
+                key(&scope["model_policy_ref"])?,
+                &p["experiment"]["proxy_key"],
+            )?;
+            return Ok(());
+        }
         ensure(
             p["offline"]["profile"] == v2::contract(p["offline"]["profile"]["handoff"] == true)
                 && p["origin"] == "fixture"
@@ -209,8 +238,12 @@ pub(in crate::project::work::context) fn time_floor(
 }
 pub(super) fn capacity(scope: &Value, parts: &[Part], reserve: &mut Usage) -> Result<()> {
     let limits = &scope["context_budget"];
-    let profile = &scope["model_permit"]["offline"]["profile"];
-    let edits = decode::<usize>(profile["edits"].clone())?;
+    let profile = &v2::experiment::profile(&scope["model_permit"]);
+    let mut edits = decode::<usize>(profile["edits"].clone())?;
+    if scope["model_permit"]["experiment"].is_object() && reserve.turns > 0 {
+        edits = edits.saturating_sub(reserve.tests);
+        ensure(edits >= 2, "context_overflow")?;
+    }
     let n = v2::rounds(
         decode(profile["reads"].clone())?,
         edits,
@@ -297,8 +330,24 @@ impl Context<'_, '_> {
             )
             .map_err(|_| invalid("invalid_receipt"))?;
             cert};
-            validate_fact(&mark, &cert)?;
-            json!({"status":"completed_discarded","fact":cert["fact"],"tag":cert["tag"]})
+            if mark["experiment"].is_object() && cert["fact"]["status"] == "not_sent" {
+                let fact = json!({"status":"not_sent","call_id":call,"body_sha256":digest,"binding":hash(experiment::binding(&mark).to_string().as_bytes()),"output_bytes":0});
+                ensure(cert["fact"] == fact, "invalid_receipt")?;
+                let permit = key(&mark["permit"])?;
+                agent::verify(
+                    &secret(permit, &mark["proxy_key"])?,
+                    permit,
+                    digest,
+                    &fact,
+                    0,
+                    key(&cert["tag"])?,
+                )
+                .map_err(invalid)?;
+                json!({"status":"not_sent","fact":fact,"tag":cert["tag"]})
+            } else {
+                validate_fact(&mark, &cert)?;
+                json!({"status":"completed_discarded","fact":cert["fact"],"tag":cert["tag"]})
+            }
         } else {
             // Same workspace lock as Dispatch, and no live attempt remains.
             json!({"status":"not_sent","wire_sha256":pending["wire_sha256"]})
@@ -327,7 +376,8 @@ impl Context<'_, '_> {
         else {
             return refuse("invalid_transition");
         };
-        let p = &l.scope()["model_permit"]["offline"];
+        let permit = &l.scope()["model_permit"];
+        let p = v2::experiment::binding(permit);
         ensure(raw.len() <= v2::INPUT, "context_overflow")?;
         ensure(
             serde_json::from_str::<Value>(raw)
@@ -349,6 +399,16 @@ impl Context<'_, '_> {
         )?;
         ensure(self.tx.query_opt("SELECT FROM clade.context_requests WHERE workspace=$1 AND result->>'kind'='codex_sent' AND (result->>'call_id'=$2 OR result->>'physical_thread'=$3 OR result->>'process'=$4 OR result->>'physical_turn'=$5) LIMIT 1",&[&self.workspace.as_str(),&call_id.as_str(),thread,process,turn])?.is_none(),"call_conflict")?;
         let body = v2::normalize(raw, thread, turn, wire).map_err(invalid)?;
+        let mut binding = None;
+        let body = if permit["experiment"].is_object() {
+            let x = v2::experiment::Policy::parse(permit).map_err(invalid)?;
+            binding = Some(
+                json!({"policy":x,"scope":l.bundle["scope_digest"],"thread":pending["thread"],"draft":pending["draft"],"previous":pending["previous"],"round":pending["round"],"reservation":pending["reserved"],"parts":proof("experiment_parts",&pending["inputs"])?}),
+            );
+            x.request(&body).map_err(invalid)?
+        } else {
+            body
+        };
         let digest = hash(body.as_bytes());
         let now = self.now()?;
         let deadline = decode::<u64>(pending["requested_ms"].clone())?
@@ -365,12 +425,14 @@ impl Context<'_, '_> {
             reference: json!({"provider":digest}),
             text: body.clone(),
         });
-        Ok(
-            json!({"kind":"codex_sent","call_id":call_id,"process":process,"physical_thread":thread,"physical_turn":turn,
+        let mut event = json!({"kind":"codex_sent","call_id":call_id,"process":process,"physical_thread":thread,"physical_turn":turn,
           "rpc":[1,2,3],"permit":pending["permit"],"port":p["port"],"proxy_key":p["proxy_key"],
           "raw_sha256":hash(raw.as_bytes()),"body_sha256":digest,"wire_sha256":pending["wire_sha256"],
-          "input_bytes":body.len(),"reserved_output":v2::OUTPUT,"marked_ms":now,"stop_ms":deadline}),
-        )
+          "input_bytes":body.len(),"reserved_output":v2::OUTPUT,"marked_ms":now,"stop_ms":deadline});
+        if let Some(binding) = binding {
+            event["experiment"] = binding;
+        }
+        Ok(event)
     }
     pub(super) fn complete(
         &mut self,
@@ -391,6 +453,12 @@ impl Context<'_, '_> {
             return refuse("invalid_transition");
         };
         let mark = self.latest(l, "codex_sent")?;
+        if mark["experiment"].is_object() {
+            ensure(
+                self.now()? < decode(mark["stop_ms"].clone())?,
+                "model_timeout",
+            )?;
+        }
         ensure(
             mark["call_id"] == call_id.as_str()
                 && pending["call_id"] == call_id.as_str()
@@ -458,12 +526,16 @@ fn verify(mark: &Value, receipt: &Value) -> Result<Value> {
             && receipt["fact"]["output_bytes"] == text.len(),
         "invalid_receipt",
     )?;
+    ensure(receipt["fact"]["status"] == "completed", "invalid_receipt")?;
     validate_fact(mark, receipt)
 }
 fn validate_fact(mark: &Value, receipt: &Value) -> Result<Value> {
     let fact = &receipt["fact"];
     let output = decode::<usize>(fact["output_bytes"].clone())?;
     let call = key(&mark["call_id"])?;
+    if mark["experiment"].is_object() {
+        return experiment::validate(mark, receipt, output);
+    }
     ensure(
         output <= v2::OUTPUT
             && fact["reply_sha256"].as_str().is_some_and(sha256)
@@ -507,17 +579,26 @@ fn read_bound(
 }
 /// Called only by the transaction winner after the irreversible mark commits.
 /// Any error leaves the reservation pending. A replay has no body or send right.
-pub(in crate::project::work::context) fn send(summary: &mut Value) -> Result<()> {
+pub(in crate::project::work::context) fn send(
+    summary: &mut Value,
+    mut guard: impl FnMut(&mut dyn FnMut() -> Result<()>) -> Result<()>,
+) -> Result<()> {
     let body = summary["parts"][0]["text"].take();
     let permit = key(&summary["permit"])?;
     let port: u16 = decode(summary["port"].clone())?;
     let key_bytes = secret(permit, &summary["proxy_key"])?;
-    let ticket = json!([
+    let mut ticket = json!([
         summary["call_id"],
         summary["physical_thread"],
         summary["physical_turn"],
         summary["process"]
     ]);
+    if summary["experiment"].is_object() {
+        ticket
+            .as_array_mut()
+            .ok_or(Error::CorruptData)?
+            .push(experiment::binding(summary));
+    }
     let tag = agent::tag(
         &key_bytes,
         permit,
@@ -532,7 +613,19 @@ pub(in crate::project::work::context) fn send(summary: &mut Value) -> Result<()>
     // Authenticate the peer on THIS socket before any prompt bytes leave.
     // This fixed, single-use loopback protocol has no proxy or redirect.
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let timeout = Duration::from_secs(2);
+    let timeout = if summary["experiment"].is_object() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| Error::Configuration)?
+            .as_millis() as u64;
+        Duration::from_millis(
+            decode::<u64>(summary["stop_ms"].clone())?
+                .saturating_sub(now)
+                .min(20000),
+        )
+    } else {
+        Duration::from_secs(2)
+    };
     let pending = |_| invalid("call_pending");
     let end = std::time::Instant::now() + timeout;
     let mut socket = TcpStream::connect_timeout(&addr, timeout).map_err(pending)?;
@@ -560,17 +653,79 @@ pub(in crate::project::work::context) fn send(summary: &mut Value) -> Result<()>
         now < u128::from(decode::<u64>(summary["stop_ms"].clone())?),
         "model_timeout",
     )?;
+    if summary["experiment"].is_object() {
+        experiment::recheck(summary)?;
+    }
     writeln!(socket, "{}", key(&body)?).map_err(pending)?;
+    let experiment = summary["experiment"].is_object();
+    if experiment {
+        let mut ready = [0; 64];
+        read_bound(&mut socket, &mut ready, end)?;
+        let ready = std::str::from_utf8(&ready).map_err(|_| invalid("call_pending"))?;
+        ensure(sha256(ready), "invalid_receipt")?;
+        let digest = key(&summary["body_sha256"])?;
+        guard(&mut || {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| Error::Configuration)?
+                .as_millis() as u64;
+            let until = (now + 300).min(decode(summary["stop_ms"].clone())?);
+            let ack = agent::tag(
+                &key_bytes,
+                permit,
+                digest,
+                &json!({"ready":ready,"until":until}),
+                0,
+            )
+            .map_err(invalid)?;
+            socket
+                .set_write_timeout(Some(Duration::from_millis(300)))
+                .map_err(pending)?;
+            writeln!(socket, "{}", json!({"ack":ack,"until":until})).map_err(pending)?;
+            let mut started = [0; 64];
+            read_bound(
+                &mut socket,
+                &mut started,
+                end.min(std::time::Instant::now() + Duration::from_millis(750)),
+            )?;
+            agent::verify(
+                &key_bytes,
+                permit,
+                digest,
+                &json!({"started":ready}),
+                0,
+                std::str::from_utf8(&started).map_err(|_| invalid("call_pending"))?,
+            )
+            .map_err(invalid)
+        })?;
+    }
     let mut buf = Vec::new();
     loop {
         socket
             .set_read_timeout(Some(
                 end.checked_duration_since(std::time::Instant::now())
-                    .ok_or_else(|| invalid("call_pending"))?,
+                    .ok_or_else(|| invalid("call_pending"))?
+                    .min(if experiment {
+                        Duration::from_millis(350)
+                    } else {
+                        timeout
+                    }),
             ))
             .map_err(pending)?;
         let mut chunk = [0; 4096];
-        let n = socket.read(&mut chunk).map_err(pending)?;
+        let n = match socket.read(&mut chunk) {
+            Err(e)
+                if experiment
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+            {
+                guard(&mut || Ok(()))?;
+                continue;
+            }
+            r => r.map_err(pending)?,
+        };
         if n == 0 {
             break;
         }

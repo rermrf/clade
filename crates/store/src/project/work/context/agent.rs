@@ -177,7 +177,11 @@ impl Context<'_, '_> {
                                 && fact["process"] == sent["process"]
                                 && fact["call_id"] == sent["call_id"]
                                 && fact["body_sha256"] == sent["body_sha256"]
-                                && fact["source"] == "synthetic"
+                                && fact["source"]
+                                    == b["scope"]["model_permit"]["experiment"]
+                                        .get("source")
+                                        .cloned()
+                                        .unwrap_or(json!("synthetic"))
                                 && fact["output_bytes"] == m["output_bytes"]
                                 && m["dispatch"] == proof("codex_sent", &sent)?,
                             "invalid_receipt",
@@ -377,6 +381,21 @@ pub(super) fn minimum(scope: &Value, parts: &[Part], reserve: &mut Usage) -> Res
         3 * decode::<usize>(scope["context_budget"]["processor"]["output"].clone())?;
     Ok(())
 }
+// A partial draft can already have a sequence number. Each mandatory
+// output still absent from that draft must be editable on this turn.
+fn needs_read(payload: &Value) -> bool {
+    let contains = |set: &Value, path: &Value| {
+        set.as_array()
+            .is_some_and(|items| items.iter().any(|r| r["path"] == *path))
+    };
+    let refs = &payload["issued"];
+    refs.as_array().is_none_or(Vec::is_empty)
+        || payload["writes"].as_array().is_none_or(|writes| {
+            writes
+                .iter()
+                .any(|w| !contains(&payload["files"], &w["path"]) && !contains(refs, &w["path"]))
+        })
+}
 fn completion_floor(usage: &Usage, future: usize, tests: usize, output: usize) -> Result<Usage> {
     let mut worst = usage.clone();
     let need = future + 1;
@@ -446,15 +465,7 @@ impl Context<'_, '_> {
         let deny = || invalid("model_capability_denied");
         let root = std::env::var_os("CLADE_MODEL_PERMITS").ok_or_else(deny)?;
         ensure(
-            sha256(id)
-                && proof(
-                    if codex::enabled(scope) {
-                        "codex_permit"
-                    } else {
-                        "model_permit"
-                    },
-                    permit,
-                )? == id,
+            sha256(id) && proof(agent::v2::experiment::domain(permit), permit)? == id,
             "model_capability_denied",
         )?;
         codex::authorized(scope)?;
@@ -468,13 +479,12 @@ impl Context<'_, '_> {
             .map_err(|_| deny())?;
         let secret = std::env::var("CLADE_MODEL_RECEIPT_KEY").map_err(|_| deny())?;
         ensure(
-            allowed
-                == json!({"permit":permit,"scope_digest":b["scope_digest"],"development":grant})
+            codex::approval(&allowed, scope, grant, &b["scope_digest"])?
                 && permit["origin"] == b["origin"]
                 && permit["receipt_key"] == hash(secret.as_bytes())
                 && secret.len() >= 32
                 && self.now()? < decode(permit["expires_ms"].clone())?
-                && permit["fee_micros"] == 0
+                && (permit["experiment"].is_object() || permit["fee_micros"] == 0)
                 && (permit["origin"] != "live"
                     || std::env::var("CLADE_LIVE_MODEL_IMAGE").ok().as_deref()
                         == permit["model_image"].as_str()),
@@ -545,8 +555,9 @@ impl Context<'_, '_> {
         if codex::enabled(l.scope()) {
             // An offline project key is dedicated to one order. Never share
             // a zero-price pool or start a new balance by changing the Fence.
-            let proxy = key(&l.scope()["model_permit"]["offline"]["proxy_key"])?;
-            ensure(self.tx.query_opt("SELECT FROM clade.context_requests WHERE workspace=$1 AND digest<>$2 AND result->>'kind'='leased' AND result#>>'{model_permit,offline,proxy_key}'=$3 LIMIT 1",&[&ws,&l.hash,&proxy])?.is_none(),"model_permit_used")?;
+            let proxy =
+                key(&agent::v2::experiment::binding(&l.scope()["model_permit"])["proxy_key"])?;
+            ensure(self.tx.query_opt("SELECT FROM clade.context_requests WHERE workspace=$1 AND digest<>$2 AND result->>'kind'='leased' AND COALESCE(result#>>'{model_permit,offline,proxy_key}',result#>>'{model_permit,experiment,proxy_key}')=$3 LIMIT 1",&[&ws,&l.hash,&proxy])?.is_none(),"model_permit_used")?;
         }
         let grants=self.tx.query("SELECT digest FROM clade.work_orders WHERE workspace=$1 AND work_order=$2 AND action='develop'",&[&ws,&l.fence.run.as_str()])?;
         for row in grants {
@@ -856,13 +867,16 @@ impl Context<'_, '_> {
             payload["patch"] = json!(diff_text);
             if v2 {
                 codex::fill(&mut payload, scope, &state, files, &inputs, usage)?;
+                let reread = scope["model_permit"]["experiment"].is_object()
+                    && diagnostic["reason"] != "pass"
+                    && needs_read(&payload);
                 let future = if review["page"].is_number() {
                     decode::<usize>(review["identity"]["pages"].clone())?
                         .saturating_sub(decode::<usize>(review["page"].clone())? + 1)
                 } else if diagnostic["reason"] == "pass" {
                     review_pages
                 } else {
-                    2
+                    2 + usize::from(reread)
                 };
                 let tests = usize::from(diagnostic["reason"] != "pass");
                 ensure(
@@ -872,7 +886,11 @@ impl Context<'_, '_> {
                             .min(decode(scope["model_permit"]["expires_ms"].clone())?),
                     "model_timeout",
                 )?;
-                let worst = completion_floor(usage, future, tests, suite.limits.output)?;
+                let mut worst = completion_floor(usage, future, tests, suite.limits.output)?;
+                if reread {
+                    worst.actions += 1;
+                    worst.bytes += 4096;
+                }
                 Limits::from_scope(scope, l.reader.turns)?.check(&worst)?;
                 ensure(
                     usize::from(usage.turns) + future < 8
@@ -901,6 +919,11 @@ impl Context<'_, '_> {
                 event["issued"] = payload["issued"].clone();
                 event["reserved"] =
                     json!({"input":agent::v2::INPUT,"output":agent::v2::OUTPUT,"fee_micros":0});
+                if scope["model_permit"]["experiment"].is_object() {
+                    let p = agent::v2::experiment::Policy::parse(&scope["model_permit"])
+                        .map_err(invalid)?;
+                    event["reserved"] = json!({"input":p.input,"output":p.output,"fee_micros":p.hold().map_err(invalid)?,"source":p.source});
+                }
             }
             parts.push(Part {
                 reference: json!({"call_id":call_id}),
@@ -1175,6 +1198,27 @@ mod tests {
         cap = used.clone();
         cap.bytes -= 1;
         assert!(Limits(cap).check(&used).is_err());
+    }
+    #[test]
+    fn partial_experiment_needs_the_missing_paths_preimage() {
+        let lib = json!({"path":"src/lib.rs"});
+        let new = json!({"path":"src/normalize.rs"});
+        let mut payload = json!({"writes":[lib,new],"files":[new],"issued":[new]});
+        assert!(needs_read(&payload));
+        let used = Usage {
+            turns: 5,
+            ..Default::default()
+        };
+        let floor =
+            completion_floor(&used, 2 + usize::from(needs_read(&payload)), 1, 4096).unwrap();
+        assert_eq!((floor.turns, floor.reads), (9, 2));
+        payload["issued"] = json!([lib]);
+        assert!(!needs_read(&payload));
+        payload["files"] = json!([lib, new]);
+        payload["issued"] = json!([]);
+        assert!(needs_read(&payload));
+        payload["issued"] = json!([new]);
+        assert!(!needs_read(&payload));
     }
     #[test]
     fn admission_reserves_unread_diff_pages_before_dispatch() {

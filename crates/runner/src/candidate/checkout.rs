@@ -446,6 +446,21 @@ impl Snapshot {
         self.collect()?;
         Ok(())
     }
+    pub(super) fn add_black_box(&mut self, source: &str) -> Result<()> {
+        let path = "tests/a6_hidden.rs";
+        if self.expected.contains_key(path)
+            || source.is_empty()
+            || source.len() > FILE_MAX
+            || source.contains('\0')
+        {
+            return Err("invalid_suite");
+        }
+        self.collect()?;
+        write(&self.dir, path, source, true)?;
+        self.expected.insert(path.into(), source.into());
+        self.collect()?;
+        Ok(())
+    }
     pub fn manifest(&self) -> Result<String> {
         self.collect()?;
         let files = self

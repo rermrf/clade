@@ -10,6 +10,7 @@ delivery-lab = []
 
 [dependencies]
 hmac = "0.13"
+ring = "0.17"
 ureq = { version = "3.6", default-features = false, features = ["json", "rustls"] }
 webauthn-rs = { version = "=0.6.3", default-features = false, features = ["danger-allow-state-serialisation"] }
 uuid = { version = "1", features = ["v4"] }

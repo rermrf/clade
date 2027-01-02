@@ -282,6 +282,23 @@ async function matchingWork(c,key) {
   return await checksum('approval',b,version)===c.digest && await checksum('scope',b.scope,version)===b.scope_digest &&
     await checksum('profile',c.profile)===b.profile.digest && await checksum('acceptance',c.acceptance)===b.acceptance.digest;
 }
+function workNotice(b) {
+  if (b.restricted) return '仅续签本地取证，不授予编辑、模型调用、推送或合并权限。';
+  if (b.action!=='develop') return b.publication?b.risk:'试验快照，仅记录决定，不执行外部写入。';
+  if (b.scope.model_permit?.outbound) return '本地开发实验。独立授权 B1、B2 生效后，仅推理代理可向指定模型披露批准的材料并产生费用。封存后仅可本地取证，禁止托管写入。';
+  return '仅授权本地开发。封存后，独立服务仅可对同一候选各执行一次提交生成、验证和只读复核。无外发权。';
+}
+function renewalDetails(r) {
+  return [['封存摘要',r.reference],['可新执行的取证',r.remaining.join('、')||'无'],
+    ['仅查证原结果',(r.check_only||[]).join('、')||'无']];
+}
+function modelHeading(b) {
+  const m=b.scope.model_permit;
+  if (b.restricted || b.action!=='develop') return m.outbound?
+    '原开发许可 · 曾申请推理披露，本次不授予模型调用权':'原开发许可 · 仅本地';
+  if (m.outbound) return '本地开发 · 仅批准的推理代理可出站';
+  return m.admission_only?'本地多轮开发 · 禁止外发 · 仅能力预检':'本地多轮开发 · 禁止外发';
+}
 function expireWork() {
   const root=$('content');
   root.querySelector('form')?.remove();
@@ -310,7 +327,7 @@ async function openWork(key) {
   if (b.schema==='clade.work.v2') cells.push(['Git 格式',b.base.algorithm],['完整清单 SHA-256',b.scope.editor.snapshot.manifest_sha256]);
   if (b.restricted) {
     root.append(el('p','仅为已封存候选续签未完成的本地取证，不重新授予设备权限。','danger'));
-    cells.push(['封存摘要',b.restricted.reference],['未完成取证',b.restricted.remaining.join('、')]);
+    cells.push(...renewalDetails(b.restricted));
   }
   if (b.publication) {
     cells.push(['托管仓库',b.destination.owner+'/'+b.destination.repo],['封存摘要',b.publication],['目标分支','main']);
@@ -329,7 +346,7 @@ async function openWork(key) {
   for (const [name,value] of cells) {
     const cell=el('div'); cell.append(el('dt',name),el('dd',value,'path')); summary.append(cell);
   }
-  root.append(status(c),el('p',b.restricted?'不授予编辑、推送或合并权限。':a==='develop'?'仅授权本地开发。封存后，独立服务仅可对同一候选各执行一次提交生成、验证和只读复核。无外发权。':b.publication?b.risk:'试验快照，仅记录决定，不执行外部写入。','danger'),summary);
+  root.append(status(c),el('p',workNotice(b),'danger'),summary);
   if (c.reason) {
     const why={approval_expired:'工作单已过期',role_revoked:'人员权限已撤销',work_authorities:'授权范围已变更',
       workspaces:'工作区权限已变更',documents:'引用已修订',path_overlap:'与其他生效规则冲突',superseded:'已由新提案替代'};
@@ -344,9 +361,13 @@ async function openWork(key) {
         const p=e.toolchain.processors;
         if(b.scope.mode==='local'){
           const m=b.scope.model_permit;
-          if(m.adapter==='clade.agent.v2') root.append(el('p','Codex 离线实验 · 合成回复 · 仅本机回环 · 不保留正文 · 每次最多 '+m.offline.profile.output+' 输出字节 · 总费用上限 0 USD · 无交付资格'));
+          const x=m.experiment;
+          if(x) root.append(el('p',(b.restricted?'A6 原实验许可 · 不恢复推理':m.outbound?'A6 真实推理 · 须另行授权披露':'A6 离线联调 · 合成回复 · 零真实费用')+' · 无交付资格'),
+            el('p',[m.provider,x.project,x.model,x.tier,x.route,x.region,x.retention,x.destruction].join(' · ')),
+            el('p','每次输入 / 输出上限 '+x.input+' / '+x.output+' tokens，累计 '+x.total_input+' / '+x.total_output+'，最多 '+m.max_calls+' 次，单次 / 总额 '+x.single+' / '+x.total+' 微美元 · '+x.price.version));
+          else if(m.adapter==='clade.agent.v2') root.append(el('p','Codex 离线实验 · 合成回复 · 仅本机回环 · 不保留正文 · 每次最多 '+m.offline.profile.output+' 输出字节 · 总费用上限 0 USD · 无交付资格'));
           if (b.disclosure) root.append(el('h3','本次申请披露的提交与文件'),el('pre',JSON.stringify(b.disclosure,null,2)));
-          root.append(el('h3',b.action==='develop'?(m.admission_only?'本地多轮开发 · 禁止外发 · 仅能力预检':'本地多轮开发 · 禁止外发'):'原开发许可 · 仅本地'),el('p',m.provider+' / '+m.model+' · '+b.origin+' · '+m.data_class+' · '+reader.turns+' 轮 · '+p.limits.tests+' 次自测 · 费用上限 0'));
+          root.append(el('h3',modelHeading(b)),el('p',m.provider+' / '+m.model+' · '+b.origin+' · '+m.data_class+' · '+reader.turns+' 轮 · '+p.limits.tests+' 次自测 · 费用上限 '+m.fee_micros+' 微美元'));
           const detail=el('pre',JSON.stringify({permit:b.scope.model_policy_ref,policy:m,services:b.scope.local_services,budget:b.scope.context_budget},null,2));
           detail.tabIndex=0;root.append(detail);
         }

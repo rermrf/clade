@@ -57,6 +57,7 @@ function decide(f){
     default:throw Error('unexpected turn');
   }
 }
+if(require.main!==module){module.exports={decide};return;}
 const key=require('node:crypto').randomBytes(32).toString('hex');
 async function answer(socket){
   const lines=require('node:readline').createInterface({input:socket,crlfDelay:Infinity})[Symbol.asyncIterator]();

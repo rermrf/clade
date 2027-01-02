@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod experiment;
 use clade_engine::device::Capability;
 use clade_runner::Client;
 use std::{env, path::PathBuf, process::ExitCode, time::Duration};
@@ -9,6 +10,20 @@ fn setting(key: &str) -> Result<String, &'static str> {
 
 async fn run() -> Result<(), &'static str> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "experiment-verify" {
+        return experiment::verify().await;
+    }
+    if args.len() == 1 && args[0] == "experiment-processors" {
+        return experiment::processors(setting("CLADE_TEST_IMAGE")?);
+    }
+    if args.len() == 1 && args[0] == "experiment-contract" {
+        use clade_engine::device::context::agent::v2::{self, experiment};
+        println!(
+            "{}",
+            serde_json::json!({"client":experiment::client_hash(),"model":experiment::MODEL,"endpoint":experiment::ROUTE,"task":experiment::TASK,"schema":v2::schema(),"developer":[v2::BASE,v2::DEV],"image":v2::IMAGE})
+        );
+        return Ok(());
+    }
     if let [op, instance, id] = args.as_slice()
         && op == "discard-created"
     {

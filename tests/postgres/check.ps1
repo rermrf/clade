@@ -3,7 +3,7 @@
 param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$GoImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$RustImage,
-    [ValidateSet('lost','stop','refused','slow','limited','tool')][string]$CodexFault, [switch]$CodexOffline, [switch]$CodexHandoff, [switch]$AgentLoop, [switch]$AgentHandoff, [switch]$AgentStops, [switch]$LiveAdmission, [switch]$CladeCheckout, [switch]$Offline,
+    [ValidateSet('lost','stop','refused','slow','limited','tool')][string]$CodexFault, [switch]$CodexOffline, [switch]$CodexExperiment, [switch]$CodexHandoff, [switch]$AgentLoop, [switch]$AgentHandoff, [switch]$AgentStops, [switch]$LiveAdmission, [switch]$CladeCheckout, [switch]$Offline,
     [switch]$ContextIndex, [switch]$Handoff, [switch]$PeerDocker, [switch]$NativeHandoff, [switch]$PermitRecovery, [switch]$ServiceContracts,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$PeerImage,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$EditorImage,
@@ -11,6 +11,7 @@ param([switch]$M1, [switch]$M2, [switch]$M3, [switch]$M4, [switch]$M5,
     [ValidatePattern('^sha256:[a-f0-9]{64}$')][string]$ProcessorRustImage,
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')][string]$Peer)
 if (@($M1,$M2,$M3,$M4,$M5 | Where-Object { $_.IsPresent }).Count -gt 1) { throw 'Select one milestone' }
+if ($CodexExperiment -and (!$CodexOffline -or $CodexFault)) {throw 'Experiment mock requires standalone CodexOffline'}
 if ($CodexFault -and !$CodexOffline) {throw 'CodexFault requires CodexOffline'}
 if ($CodexHandoff -and (!$Offline -or !$AgentHandoff -or $CodexOffline -or $ServiceContracts -or ($PeerDocker -and $ProcessorEditorImage -cne 'sha256:ea3a10ef176087c7d1edb1527d2ef5e0096f5e6b0716aba30648d7b4aacbef44'))) {throw 'CodexHandoff requires an isolated AgentHandoff with pinned executor'}
 if ($CodexOffline -and (!$Offline -or !$M3 -or !$AgentHandoff -or !$RustImage -or $PeerDocker -or $ServiceContracts)) { throw 'CodexOffline needs standalone offline local AgentHandoff with RustImage' }
@@ -77,7 +78,7 @@ if ($M4) {
 }
 if ($M3) {
     $settings.CLADE_G5_CONTRACT = if($ServiceContracts){'yes'}else{''}
-    $settings.CLADE_AGENT_LAB = if($CodexFault){"codex-$CodexFault"} elseif($CodexHandoff){'codex-pair'} elseif($CodexOffline){'codex'} elseif($AgentHandoff){'handoff'} elseif($AgentStops){'stops'} elseif ($LiveAdmission){'admission'} elseif($AgentLoop){'loop'} else {''}
+    $settings.CLADE_AGENT_LAB = if($CodexFault){"codex-$CodexFault"} elseif($CodexHandoff){'codex-pair'} elseif($CodexExperiment){'codex-experiment'} elseif($CodexOffline){'codex'} elseif($AgentHandoff){'handoff'} elseif($AgentStops){'stops'} elseif ($LiveAdmission){'admission'} elseif($AgentLoop){'loop'} else {''}
     $settings.CLADE_G2_PROCESSORS = if ($CladeCheckout) {'clade'} elseif ($GoImage) { 'go' } elseif ($RustImage) { 'rust' } else { '' }
     $settings.CLADE_RUST_POOL_IMAGE = if ($CladeCheckout) {$RustImage.Substring(7)} else {''}
     $settings.CLADE_M4_HANDOFF = if ($NativeHandoff) { 'yes' } else { '' }

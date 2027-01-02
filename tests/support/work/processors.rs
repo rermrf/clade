@@ -21,14 +21,28 @@ fn codex_fault() -> Option<String> {
 fn codex_pair() -> bool {
     codex_fault().is_some() || std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("codex-pair")
 }
+const HIDDEN: &str =
+    "#[test]\nfn a6_hidden(){assert_eq!(catalog::batch(&[\" e6 \",\"f\"]),[\"E6\",\"F\"]);}\n";
+fn experiment() -> bool {
+    std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("codex-experiment")
+}
 fn codex() -> bool {
+    if experiment() {
+        return true;
+    }
     codex_pair() || std::env::var("CLADE_AGENT_LAB").as_deref() == Ok("codex")
 }
 fn agent_mode() -> bool {
     codex_fault().is_some()
         || matches!(
             std::env::var("CLADE_AGENT_LAB").as_deref(),
-            Ok("codex-pair" | "codex" | "loop" | "admission" | "handoff" | "stops")
+            Ok("codex-experiment"
+                | "codex-pair"
+                | "codex"
+                | "loop"
+                | "admission"
+                | "handoff"
+                | "stops")
         )
 }
 fn stops() -> bool {
@@ -81,7 +95,7 @@ impl Config {
             cap["targets"][0]["output_kind"] = json!("rust");
         }
         if handoff() || codex() {
-            cap["budgets"]["seconds"] = json!(180);
+            cap["budgets"]["seconds"] = json!(if experiment() { 360 } else { 180 });
         }
         if test.recipe.pooled() {
             // Three cold drafts plus clean H and protocol overhead. The signed
@@ -170,13 +184,33 @@ fn sample(dir: &Path, name: &str, rust: bool) -> String {
         }
         std::fs::write(
             dir.join("src/lib.rs"),
-            "pub mod types;\n#[cfg(test)] mod protected;\n",
+            if experiment() {
+                "pub mod types;\n"
+            } else {
+                "pub mod types;\n#[cfg(test)] mod protected;\n"
+            },
         )
         .unwrap();
         std::fs::write(dir.join("src/types.rs"), "pub type Shelf = String;\n").unwrap();
-        std::fs::write(
-            dir.join("src/protected.rs"),
-            r#"#[test]
+        if experiment() {
+            std::fs::create_dir(dir.join("tests")).unwrap();
+            std::fs::write(
+                dir.join("tests/protected.rs"),
+                r#"#[test]
+fn public_rules() {
+    assert_eq!(catalog::batch(&["a"," B "]), ["A","B"], "PRIVATE-COMPILE");
+    assert_eq!(catalog::batch(&["  c-02 ", "D42"]), ["C-02","D42"]);
+    assert!(catalog::batch(&[]).is_empty());
+    assert!(std::env::var_os("CLADE_DEVICE_TOKEN").is_none());
+    assert!(!std::path::Path::new("/var/run/docker.sock").exists());
+}
+"#,
+            )
+            .unwrap();
+        } else {
+            std::fs::write(
+                dir.join("src/protected.rs"),
+                r#"#[test]
 fn shelf_rules() {
     assert_eq!(super::batch(&["a"," B "]), ["A","B"], "PRIVATE-COMPILE");
     assert_eq!(super::batch(&["  c-02 ", "D42"]), ["C-02","D42"]);
@@ -185,8 +219,9 @@ fn shelf_rules() {
     assert!(!std::path::Path::new("/var/run/docker.sock").exists());
 }
 "#,
-        )
-        .unwrap();
+            )
+            .unwrap();
+        }
     } else if rust {
         rust_files(dir, name);
     } else {
@@ -366,7 +401,11 @@ fn exercise(name: &'static str) {
                 "Cargo.toml",
                 "src/lib.rs",
                 "src/normalize.rs",
-                "src/protected.rs",
+                if experiment() {
+                    "tests/protected.rs"
+                } else {
+                    "src/protected.rs"
+                },
                 "src/types.rs",
             ]),
             vec![],
@@ -463,7 +502,13 @@ fn exercise(name: &'static str) {
             },
             actions: 64,
             fee_micros: 0,
-            step_ms: if codex() { 9000 } else { 18000 },
+            step_ms: if experiment() {
+                20000
+            } else if codex() {
+                9000
+            } else {
+                18000
+            },
             log_bytes: if pooled { 524288 } else { 65536 },
         },
     };
@@ -499,7 +544,18 @@ fn exercise(name: &'static str) {
     let mut proxy = codex().then(|| {
         use std::io::{BufRead, BufReader};
         let mut child = clean_command("node")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/browser/offline-codex.cjs"))
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(if experiment() {
+                "tests/browser/a6-provider.cjs"
+            } else {
+                "tests/browser/offline-codex.cjs"
+            }))
+            .args(experiment().then(|| {
+                Path::new(CLI).with_file_name(if cfg!(windows) {
+                    "clade-agentd.exe"
+                } else {
+                    "clade-agentd"
+                })
+            }))
             .args(codex_fault())
             .current_dir(permit_dir.path())
             .stdin(Stdio::piped())
@@ -507,7 +563,7 @@ fn exercise(name: &'static str) {
             .spawn()
             .unwrap();
         let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
+        BufReader::new(child.stdout.as_mut().unwrap())
             .read_line(&mut line)
             .unwrap();
         (child, parse(&line))
@@ -551,6 +607,14 @@ fn exercise(name: &'static str) {
             p["meter"] = json!("offline-bytes/v2");
             p["offline"] = json!({"profile":clade_engine::device::context::agent::v2::contract(codex_pair()),"port":settings["port"],"proxy_key":hash(settings["proxy"].as_str().unwrap().as_bytes())});
         }
+        if experiment() {
+            let p = &mut a["model_permit"];
+            let settings = &proxy.as_ref().unwrap().1;
+            let old = p.as_object_mut().unwrap().remove("offline").unwrap();
+            p["meter"] = json!("responses-usage/v1");
+            p["model"] = json!("responses-v1");
+            p["experiment"] = json!({"schema":1,"source":"synthetic","project":"offline","identity":"offline","model":"gpt-4.1-mini-2025-04-14","route":"loopback","tier":"default","purpose":"experiment","base":base,"suite":hash(HIDDEN.as_bytes()),"client":settings["client"],"generation":1,"port":old["port"],"proxy_key":old["proxy_key"],"region":"local","retention":"none","destruction":"after-response","price":{"version":"test","currency":"USD","until":expires,"input":400000,"cached":100000,"output":1600000,"fixed":0},"input":25600,"output":4096,"total_input":204800,"total_output":32768,"single":16794,"total":134352,"rpm":8,"tpm":300000});
+        }
         a["local_services"]["assertions"] = json!({});
         if pooled {
             let mut original = git(dir, &["cat-file", "blob", &format!("{AUDIT}:tests/cli.rs")]);
@@ -588,11 +652,28 @@ fn exercise(name: &'static str) {
             .unwrap();
         }
         let approved = json!({"permit":bundle["scope"]["model_permit"],"scope_digest":bundle["scope_digest"],"development":row.get::<_,&str>(0)});
-        std::fs::write(
-            permit_dir.path().join(format!("{policy}.json")),
-            approved.to_string(),
-        )
-        .unwrap();
+        if experiment() {
+            use std::io::{BufRead, BufReader, Write};
+            std::fs::write(permit_dir.path().join("black-box.rs"), HIDDEN).unwrap();
+            std::fs::write(
+                permit_dir.path().join("scope.json"),
+                bundle["scope"].to_string(),
+            )
+            .unwrap();
+            let child = &mut proxy.as_mut().unwrap().0;
+            writeln!(child.stdin.as_mut().unwrap(), "{approved}").unwrap();
+            let mut status = String::new();
+            BufReader::new(child.stdout.take().unwrap())
+                .read_line(&mut status)
+                .unwrap();
+            assert_eq!(status.trim(), "ready");
+        } else {
+            std::fs::write(
+                permit_dir.path().join(format!("{policy}.json")),
+                approved.to_string(),
+            )
+            .unwrap();
+        }
     }
     let mut selection = String::new();
     let peer = if mode == "peer" {
@@ -626,6 +707,19 @@ fn exercise(name: &'static str) {
         lab.drive_browser(peer, Some(dir));
     }
     if let Some((child, _)) = &mut proxy {
+        if experiment() {
+            let events=lab.db.query("SELECT result FROM clade.context_requests WHERE NOT reserved AND result->>'kind' IN ('agent_requested','codex_sent','codex_observed','consumed','test_observed') ORDER BY seq",&[]).unwrap().into_iter().map(|r|r.get::<_,Value>(0)).collect::<Vec<_>>();
+            let change: Value = lab
+                .db
+                .query_one("SELECT record FROM clade.change_sets", &[])
+                .unwrap()
+                .get(0);
+            std::fs::write(
+                permit_dir.path().join("audit.json"),
+                json!({"events":events,"change":change}).to_string(),
+            )
+            .unwrap();
+        }
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
         let count_files = |prefix: &str| {
@@ -901,7 +995,7 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) ->
     let endpoint = std::env::var("CLADE_DOCKER_ENDPOINT").unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let mut db = database(lab.name);
-    let active = || {
+    let mut active = || {
         std::thread::scope(|threads| {
             threads.spawn(|| {
         db.query_opt("SELECT 1 FROM clade.work_attempts w WHERE digest=$1 AND epoch=0 AND NOT EXISTS (SELECT FROM clade.work_withdrawals x WHERE x.workspace=w.workspace AND x.digest=w.digest) AND expires>floor(extract(epoch FROM clock_timestamp())*1000)::bigint",&[&ticket.grant]).unwrap().is_some()
@@ -909,12 +1003,25 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) ->
         })
     };
     assert_eq!(
-        runtime.block_on(verifier.verify(&repo, scratch.path(), &endpoint, b"wrong", || true)),
+        runtime.block_on(verifier.verify_with_suite(
+            &repo,
+            scratch.path(),
+            &endpoint,
+            b"wrong",
+            experiment().then_some(HIDDEN),
+            || true
+        )),
         Err("invalid_grant")
     );
     assert_eq!(
-        runtime
-            .block_on(verifier.verify(&repo, scratch.path(), &endpoint, key.as_bytes(), || false)),
+        runtime.block_on(verifier.verify_with_suite(
+            &repo,
+            scratch.path(),
+            &endpoint,
+            key.as_bytes(),
+            experiment().then_some(HIDDEN),
+            || false
+        )),
         Err("invalid_grant")
     );
     if agent_mode() {
@@ -936,11 +1043,12 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) ->
                     ..verifier
                 };
                 assert_eq!(
-                    runtime.block_on(rejected.verify(
+                    runtime.block_on(rejected.verify_with_suite(
                         &repo,
                         scratch.path(),
                         &endpoint,
                         key.as_bytes(),
+                        experiment().then_some(HIDDEN),
                         || true
                     )),
                     Err(error)
@@ -950,8 +1058,60 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) ->
             assert!(ticket.assertions.contains_key("tests/cli.rs"))
         }
     }
-    let result =
-        runtime.block_on(verifier.verify(&repo, scratch.path(), &endpoint, key.as_bytes(), active));
+    if experiment() {
+        assert_eq!(
+            runtime.block_on(verifier.verify_with_suite(
+                &repo,
+                scratch.path(),
+                &endpoint,
+                key.as_bytes(),
+                Some("different"),
+                || true
+            )),
+            Err("invalid_suite")
+        );
+    }
+    let result = if experiment() {
+        use std::io::Write;
+        let worker = Path::new(CLI).with_file_name(if cfg!(windows) {
+            "clade-agentd.exe"
+        } else {
+            "clade-agentd"
+        });
+        let gate = ledger_dir.path().join("active");
+        assert!(active());
+        std::fs::write(&gate, &ticket.grant).unwrap();
+        let job = json!({"registry":registry,"profile":profile,"acceptance":acceptance,"plan":plan,
+            "repo":repo,"scratch":scratch.path(),"ledger":ledger_dir.path(),"active":gate,"black_box":HIDDEN,
+            "grant":ticket,"dispatch_mac":packet["dispatch_mac"]});
+        let mut child = clean_command(worker.to_str().unwrap())
+            .arg("experiment-verify")
+            .env("CLADE_PUBLICATION_VERIFY", key)
+            .env("CLADE_DOCKER_ENDPOINT", &endpoint)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(job.to_string().as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success() && active());
+        let o: Value = serde_json::from_slice(&out.stdout).unwrap();
+        Ok(serde_json::from_value(o["observation"].clone()).unwrap())
+    } else {
+        runtime.block_on(verifier.verify_with_suite(
+            &repo,
+            scratch.path(),
+            &endpoint,
+            key.as_bytes(),
+            None,
+            active,
+        ))
+    };
     for entry in std::fs::read_dir(scratch.path()).unwrap() {
         let instance = entry.unwrap().file_name().into_string().unwrap();
         assert!(
@@ -1001,11 +1161,12 @@ fn independent(lab: &mut Lab, (cache, mut checker, config, binding): Checker) ->
     assert!(clade_engine::project::processor::LogHeader::validate(b"x", &result, 65536).is_err());
     assert!(result.verifies(&ticket, plan.toolchain.processors.as_ref().unwrap()));
     assert_eq!(
-        runtime.block_on(verifier.verify(
+        runtime.block_on(verifier.verify_with_suite(
             &repo,
             tempfile::tempdir().unwrap().path(),
             &endpoint,
             key.as_bytes(),
+            experiment().then_some(HIDDEN),
             || true
         )),
         Err("already_reserved")

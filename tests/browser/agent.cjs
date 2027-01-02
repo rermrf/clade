@@ -23,7 +23,23 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
   assert.equal(scope.model_permit.admission_only,admission);
   await open(chair,'develop');
   await wait(chair,admission?'本地多轮开发 · 禁止外发 · 仅能力预检':'本地多轮开发 · 禁止外发');
-  if(codex)await wait(chair,"Codex 离线实验 · 合成回复 · 仅本机回环 · 不保留正文 · 每次最多 4096 输出字节 · 总费用上限 0 USD · 无交付资格");
+  if(scope.model_permit.experiment){
+    await wait(chair,"A6 离线联调 · 合成回复 · 零真实费用 · 无交付资格");
+    assert.match(await chair.locator('#content').innerText(),/封存后.*无外发权/);
+    // Exercise the disclosure label alone. Never create or activate a live card.
+    const notices=await chair.evaluate(()=>{
+      const b={action:'develop',scope:{model_permit:{outbound:true}}};
+      const renewed={...b,restricted:{reference:'sealed',remaining:[],check_only:['verify']}};
+      return [workNotice(b),workNotice(renewed),modelHeading(b),modelHeading(renewed),
+        Object.fromEntries(renewalDetails(renewed.restricted))];
+    });
+    assert.match(notices[0],/B1、B2.*披露.*费用.*禁止托管写入/);
+    assert.doesNotMatch(notices[0],/无外发权/);
+    assert.match(notices[1],/不授予编辑、模型调用/);
+    assert.match(notices[2],/仅批准的推理代理可出站/);
+    assert.match(notices[3],/曾申请推理披露.*不授予模型调用权/);
+    assert.deepEqual(notices[4],{'封存摘要':'sealed','可新执行的取证':'无','仅查证原结果':'verify'});
+  }else if(codex)await wait(chair,"Codex 离线实验 · 合成回复 · 仅本机回环 · 不保留正文 · 每次最多 4096 输出字节 · 总费用上限 0 USD · 无交付资格");
   for(const width of [1280,360]){await chair.setViewportSize({width,height:800});await layout(chair,'agent-'+width);}
   const auth=path.join(process.env.CLADE_MODEL_PERMITS,permit+'.json');
   const config=fs.readFileSync(auth,'utf8');
@@ -237,7 +253,12 @@ module.exports=async({url,second,capFile,token,port,card,scope,poll,send,chair,g
        for(const k of ['process','physical_thread','physical_turn'])assert.equal(new Set(sent.map(e=>e[k])).size,8);
        for(const [i,s] of sent.entries()){
          const m=turns[i].manifest;
-         assert.equal(m.provider.source,'synthetic');assert.equal(m.provider.fee_micros,0);
+         assert.equal(m.provider.source,'synthetic');if(scope.model_permit.experiment){
+           assert.equal(m.provider.fee_micros,1410);
+           assert.equal(m.provider.client_request,'clade-'+s.call_id);
+           assert.notEqual(m.provider.request,'req_'+s.call_id);
+           assert.equal(m.provider.usage.cached,100);
+         }else assert.equal(m.provider.fee_micros,0);
          assert.equal(m.provider.body_sha256,s.body_sha256);assert.equal(s.wire_sha256,calls[i].wire_sha256);
          assert.equal(m.turn,s.physical_turn);assert.equal(m.provider.physical_thread,s.physical_thread);
        }
